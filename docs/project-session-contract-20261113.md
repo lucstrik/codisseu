@@ -33,3 +33,18 @@ conexões reais de produção permanecem fora da prova.
 Por pedido do usuário, o Database não apresenta bloco de conexões anteriores nem
 botão ou etapa de vínculo. Cadastro novo continua automaticamente no projeto
 ativo; arquivos antigos e associações existentes permanecem preservados.
+
+## Recuperação de caminhos ausentes — 30/11/2026
+
+Uma sessão válida pode apontar para uma pasta, um `.code-workspace` ou abas
+que desapareceram desde o último fechamento. A abertura comum recupera as
+preferências e os arquivos existentes, mantendo a ordem, o grupo e a aba
+ativa quando disponíveis. Se a pasta não existir, a janela fica disponível
+para escolher outro projeto. Antes de permitir a próxima gravação, o worker
+preserva os bytes da sessão anterior em uma cópia privada identificada pelo
+hash. JSON inválido, erros de leitura e falhas de gravação mantêm suas guardas.
+
+Cenário de regressão. Abrir pelo lançador com uma sessão de pasta removida,
+escolher outra pasta, abrir duas abas, fechar normalmente e relançar sem alvo.
+Conferir pasta, ordem, aba ativa e cópia da sessão antiga. Em um workspace
+válido, remover uma aba e conferir a restauração das demais e dos grupos.

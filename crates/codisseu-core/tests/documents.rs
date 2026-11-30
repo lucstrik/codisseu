@@ -155,6 +155,158 @@ fn session_restores_workspace_tabs_and_active_file() {
 }
 
 #[test]
+fn missing_workspace_keeps_preferences_and_allows_saving_the_next_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let old_project = root.join("removed-project");
+    let new_project = root.join("new-project");
+    let session = root.join("config/session.json");
+    fs::create_dir(&old_project).unwrap();
+    fs::create_dir(&new_project).unwrap();
+    let php = new_project.join("index.php");
+    let ts = new_project.join("app.ts");
+    fs::write(&php, "<?php echo 1;").unwrap();
+    fs::write(&ts, "const n = 1;").unwrap();
+
+    let mut app = AppService::new(session.clone());
+    app.dispatch(Command::OpenWorkspace(old_project.clone()))
+        .unwrap();
+    settle(&mut app);
+    app.dispatch(Command::SetEditorLigatures(false)).unwrap();
+    app.dispatch(Command::PersistSession).unwrap();
+    settle(&mut app);
+    assert!(app.last_error.is_none(), "{:?}", app.last_error);
+    drop(app);
+    fs::remove_dir(&old_project).unwrap();
+    let old_session = fs::read(&session).unwrap();
+
+    let mut app = AppService::new(session.clone());
+    for _ in 0..2 {
+        app.dispatch(Command::RestoreSession).unwrap();
+        settle(&mut app);
+        assert!(app.last_error.is_none(), "{:?}", app.last_error);
+        assert!(app.workspace.is_none());
+        assert!(app.documents.is_empty());
+        assert!(!app.editor_preferences().ligatures);
+        assert_eq!(fs::read(&session).unwrap(), old_session);
+    }
+    let backups: Vec<_> = fs::read_dir(session.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with("session.before-missing-paths-") && name.ends_with(".json")
+            })
+        })
+        .map(|entry| fs::read(entry.path()).unwrap())
+        .collect();
+    assert_eq!(backups, [old_session]);
+
+    app.dispatch(Command::OpenWorkspace(new_project.clone()))
+        .unwrap();
+    settle(&mut app);
+    let ts_id = open(&mut app, &ts);
+    open(&mut app, &php);
+    app.dispatch(Command::Activate { id: ts_id }).unwrap();
+    app.dispatch(Command::PersistSession).unwrap();
+    settle(&mut app);
+    assert!(app.last_error.is_none(), "{:?}", app.last_error);
+    drop(app);
+
+    let mut restored = AppService::new(session);
+    restored.dispatch(Command::RestoreSession).unwrap();
+    settle(&mut restored);
+    assert!(restored.last_error.is_none(), "{:?}", restored.last_error);
+    assert_eq!(restored.workspace.as_ref(), Some(&new_project));
+    assert!(!restored.editor_preferences().ligatures);
+    let [first, second] = restored.documents.as_slice() else {
+        panic!("expected both tabs");
+    };
+    assert_eq!(first.path, ts);
+    assert_eq!(second.path, php);
+    assert_eq!(restored.document_views()[0].tabs(), [first.id, second.id]);
+    assert_eq!(restored.active, Some(first.id));
+}
+
+#[test]
+fn missing_tab_keeps_surviving_groups_order_and_selection() {
+    use codisseu_core::Selection;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workspace = root.join("project");
+    let session = root.join("config/session.json");
+    fs::create_dir(&workspace).unwrap();
+    let left = workspace.join("left.txt");
+    let shared = workspace.join("shared.txt");
+    let removed = workspace.join("removed.txt");
+    for path in [&left, &shared, &removed] {
+        fs::write(path, "abcd\nefgh\n").unwrap();
+    }
+
+    let mut app = AppService::new(session.clone());
+    app.dispatch(Command::OpenWorkspace(workspace.clone()))
+        .unwrap();
+    settle(&mut app);
+    open(&mut app, &left);
+    let shared_id = open(&mut app, &shared);
+    app.dispatch(Command::CreateView).unwrap();
+    let right_view = app.active_view().unwrap();
+    let selection = Selection { anchor: 4, head: 1 };
+    app.dispatch(Command::SetSelection {
+        id: shared_id,
+        expected_version: app.active_document().unwrap().version,
+        selection,
+    })
+    .unwrap();
+    app.dispatch(Command::SetViewScroll {
+        view: right_view,
+        scroll: [2., 48.],
+    })
+    .unwrap();
+    open(&mut app, &removed);
+    app.dispatch(Command::PersistSession).unwrap();
+    settle(&mut app);
+    assert!(app.last_error.is_none(), "{:?}", app.last_error);
+    drop(app);
+    fs::remove_file(&removed).unwrap();
+
+    let mut restored = AppService::new(session.clone());
+    restored.dispatch(Command::RestoreSession).unwrap();
+    settle(&mut restored);
+    assert!(restored.last_error.is_none(), "{:?}", restored.last_error);
+    assert_eq!(restored.workspace.as_ref(), Some(&workspace));
+    let [first, second] = restored.documents.as_slice() else {
+        panic!("expected both surviving documents");
+    };
+    assert_eq!(first.path, left);
+    assert_eq!(second.path, shared);
+    let [left_view, right_view] = restored.document_views() else {
+        panic!("expected both groups");
+    };
+    assert_eq!(left_view.tabs(), [first.id, second.id]);
+    assert_eq!(right_view.tabs(), [second.id]);
+    assert_eq!(restored.active_view(), Some(right_view.id));
+    assert_eq!(restored.active, Some(second.id));
+    assert_eq!(right_view.selection(), selection);
+    assert_eq!(right_view.scroll(), [2., 48.]);
+    drop(restored);
+
+    fs::remove_file(&shared).unwrap();
+    let mut restored = AppService::new(session);
+    restored.dispatch(Command::RestoreSession).unwrap();
+    settle(&mut restored);
+    assert!(restored.last_error.is_none(), "{:?}", restored.last_error);
+    let [view] = restored.document_views() else {
+        panic!("expected the empty group to be omitted");
+    };
+    assert_eq!(restored.active_view(), Some(view.id));
+    let active = restored.active_document().unwrap();
+    assert_eq!(active.path, left);
+    assert_eq!(view.tabs(), [active.id]);
+}
+
+#[test]
 fn malformed_session_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("session.json");

@@ -1886,6 +1886,7 @@ fn restore_session(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Restored {
                 omitted_database_consoles: false,
+                missing_paths: false,
                 shell_layout: ShellLayout::default(),
                 git_drafts: BTreeMap::new(),
                 editor_state: None,
@@ -1908,8 +1909,8 @@ fn restore_session(
         }
         Ok(_) => {}
     }
-    let session: Session = serde_json::from_slice(&read_limited(path, MAX_SESSION_BYTES)?)
-        .map_err(|e| contextual(path, e))?;
+    let bytes = read_limited(path, MAX_SESSION_BYTES)?;
+    let session: Session = serde_json::from_slice(&bytes).map_err(|e| contextual(path, e))?;
     if !matches!(session.schema_version, 1 | 2) {
         return Err("Versão de sessão não suportada; arquivo preservado".into());
     }
@@ -1920,39 +1921,33 @@ fn restore_session(
     if let Some(state) = &session.editor_state {
         state.validate_paths(&session.tabs)?;
     }
-    let workspace = session
-        .workspace
-        .map(|p| read_workspace(&p, token))
-        .transpose()?;
+    let workspace = match session.workspace.as_deref() {
+        Some(p) if p.try_exists().map_err(|e| contextual(p, e))? => Some(read_workspace(p, token)?),
+        _ => None,
+    };
+    let missing_workspace = session.workspace.is_some() && workspace.is_none();
+    let workspace_identity = workspace
+        .as_ref()
+        .map(|w| w.file.as_deref().unwrap_or(&w.path));
     let mut files = Vec::new();
+    let mut available_tabs = Vec::new();
+    let mut missing_tabs = false;
     let mut omitted_database_consoles = false;
     for path in &session.tabs {
-        if !remote::restorable_project_console(
-            profile_anchor,
-            workspace
-                .as_ref()
-                .map(|w| w.file.as_deref().unwrap_or(&w.path)),
-            path,
-        ) {
+        token.check()?;
+        if !remote::restorable_project_console(profile_anchor, workspace_identity, path) {
             omitted_database_consoles = true;
             continue;
         }
-        let encoding = encoding::resolve_for(
-            token.encoding_profile,
-            path,
-            workspace
-                .as_ref()
-                .map(|w| w.file.as_deref().unwrap_or(&w.path)),
-        )?;
+        if !path.try_exists().map_err(|e| contextual(path, e))? {
+            missing_tabs = true;
+            continue;
+        }
+        available_tabs.push(path.clone());
+        let encoding = encoding::resolve_for(token.encoding_profile, path, workspace_identity)?;
         let mut file = read_encoded_document(path, token, MAX_EDITOR_DOCUMENT_BYTES, encoding)?;
-        file.project_root = encoding::context(
-            token.encoding_profile,
-            &file.path,
-            workspace
-                .as_ref()
-                .map(|w| w.file.as_deref().unwrap_or(&w.path)),
-        )?
-        .0;
+        file.project_root =
+            encoding::context(token.encoding_profile, &file.path, workspace_identity)?.0;
         if !files
             .iter()
             .any(|other: &OpenedFile| other.path == file.path)
@@ -1960,7 +1955,13 @@ fn restore_session(
             files.push(file);
         }
     }
-    if !omitted_database_consoles && let Some(state) = &session.editor_state {
+    let editor_state = match session.editor_state {
+        Some(state) if missing_tabs || omitted_database_consoles => {
+            state.retain_paths(&available_tabs)
+        }
+        state => state,
+    };
+    if let Some(state) = &editor_state {
         state.validate(&files)?;
     }
     git_integration::validate_git_drafts(&session.git_drafts)?;
@@ -1968,43 +1969,63 @@ fn restore_session(
     if omitted_database_consoles {
         // Preserve the complete old tab references before a later normal save
         // persists the filtered session. Never replace an existing recovery copy.
-        let backup = path.with_extension("before-project-isolation.json");
-        if !backup.exists() {
-            let mut temporary =
-                tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
-                    .map_err(|e| contextual(path, e))?;
-            temporary
-                .write_all(&read_limited(path, MAX_SESSION_BYTES)?)
-                .map_err(|e| contextual(path, e))?;
-            temporary
-                .as_file()
-                .sync_all()
-                .map_err(|e| contextual(path, e))?;
-            match temporary.persist_noclobber(&backup) {
-                Ok(_) => (),
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => (),
-                Err(e) => return Err(contextual(&backup, e)),
+        write_session_backup(
+            &path.with_extension("before-project-isolation.json"),
+            &bytes,
+        )?;
+    }
+    let missing_paths = missing_workspace || missing_tabs;
+    if missing_paths {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&bytes);
+        let backup = path.with_extension(format!("before-missing-paths-{digest:x}.json"));
+        if !write_session_backup(&backup, &bytes)? {
+            let metadata = fs::symlink_metadata(&backup).map_err(|e| contextual(&backup, e))?;
+            if !metadata.is_file() || read_limited(&backup, MAX_SESSION_BYTES)? != bytes {
+                return Err(contextual(&backup, "Cópia de recuperação inválida"));
             }
         }
     }
     Ok(Restored {
         omitted_database_consoles,
+        missing_paths,
         shell_layout: session.shell_layout,
         git_drafts: session.git_drafts,
-        editor_state: if omitted_database_consoles {
-            None
-        } else {
-            session.editor_state
-        },
+        editor_state,
         editor_preferences: session.editor_preferences,
         project_preferences: session.project_preferences,
         tool_window_preferences: session.tool_window_preferences,
         workspace,
         files,
         active: session.active,
-        database_path: session.database_path,
+        database_path: session.database_path.filter(|_| !missing_workspace),
         provider_configs: session.provider_configs,
     })
+}
+
+fn write_session_backup(path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(contextual(path, e)),
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| contextual(path, e))?;
+    temporary
+        .write_all(bytes)
+        .map_err(|e| contextual(path, e))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|e| contextual(path, e))?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(contextual(path, e.error)),
+    }
 }
 
 fn reference_check(

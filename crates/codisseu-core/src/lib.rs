@@ -731,6 +731,7 @@ struct Workspace {
 }
 struct Restored {
     omitted_database_consoles: bool,
+    missing_paths: bool,
     shell_layout: ShellLayout,
     git_drafts: BTreeMap<PathBuf, String>,
     editor_state: Option<view_session::EditorSession>,
@@ -3289,7 +3290,9 @@ impl AppService {
                 if let Some(state) = restored.editor_state {
                     self.restore_editor_state(state);
                 }
-                self.status = if restored.omitted_database_consoles {
+                self.status = if restored.missing_paths {
+                    "Sessão recuperada com os caminhos disponíveis; uma cópia da sessão anterior foi preservada".into()
+                } else if restored.omitted_database_consoles {
                     "Sessão restaurada; consultas antigas preservadas fora desta janela".into()
                 } else {
                     "Sessão restaurada".into()
