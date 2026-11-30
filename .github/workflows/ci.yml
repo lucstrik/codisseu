@@ -78,6 +78,8 @@ jobs:
         run: cargo test --release --locked -p codisseu-runtime -p codisseu-editor -p codisseu-syntax -p codisseu-draw --lib --jobs 2
       - name: Testar edição sem runtimes e provider sem resposta
         run: cargo test --release --locked -p codisseu-core --test missing_runtimes --jobs 2 -- --test-threads=1
+      - name: Testar recuperação da sessão e das abas
+        run: cargo test --release --locked -p codisseu-core --test documents --test group_tabs --test views --test database_project_scope --test shell_layout --test workspace_file --jobs 2
       - name: Testar desenhos e isolamento por projeto
         run: |
           cargo test --release --locked -p codisseu-draw --test drawings --jobs 2
@@ -119,8 +121,8 @@ jobs:
         run: |
           cargo fetch --locked
           python3 tools/release_notices.py --output artifacts/ci-notices
-          python3 tools/build_deb.py --core-binary target/release/codisseu --notices artifacts/ci-notices --output dist --version 0.1.0~alpha.5 --maintainer 'Lucas Torres <18267941+lucstrik@users.noreply.github.com>'
-          python3 tools/verify_deb.py --package dist/codisseu_0.1.0-alpha.5_amd64.deb --output artifacts/ci-deb-check
+          python3 tools/build_deb.py --core-binary target/release/codisseu --notices artifacts/ci-notices --output dist --version 0.1.0~alpha.6 --maintainer 'Lucas Torres <18267941+lucstrik@users.noreply.github.com>'
+          python3 tools/verify_deb.py --package dist/codisseu_0.1.0-alpha.6_amd64.deb --output artifacts/ci-deb-check
       - name: Guardar instalador e checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

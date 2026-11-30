@@ -50,6 +50,43 @@ struct SavedPosition {
     source_anchor: Option<SourceScrollAnchor>,
 }
 impl EditorSession {
+    pub(super) fn retain_paths(mut self, paths: &[PathBuf]) -> Option<Self> {
+        let mut original_index = 0;
+        let mut active_group = self.active_group;
+        self.groups.retain_mut(|group| {
+            if let Some(tabs) = &mut group.tabs {
+                tabs.retain(|path| paths.contains(path));
+            }
+            let tabs = group.tabs.as_deref().unwrap_or(paths);
+            if !tabs.contains(&group.document)
+                && let Some(first) = tabs.first()
+            {
+                group.document.clone_from(first);
+            }
+            group
+                .positions
+                .retain(|position| tabs.contains(&position.path));
+            if !tabs.is_empty() && !group.positions.iter().any(|p| p.path == group.document) {
+                group.positions.push(SavedPosition {
+                    path: group.document.clone(),
+                    selection: [0, 0],
+                    scroll: [0.0, 0.0],
+                    source_anchor: None,
+                });
+            }
+            if tabs.is_empty() && original_index < self.active_group {
+                active_group -= 1;
+            }
+            original_index += 1;
+            !tabs.is_empty()
+        });
+        if self.groups.is_empty() {
+            return None;
+        }
+        self.active_group = active_group.min(self.groups.len() - 1);
+        Some(self)
+    }
+
     pub(super) fn validate(&self, files: &[OpenedFile]) -> Result<(), String> {
         self.validate_paths(&files.iter().map(|f| f.path.clone()).collect::<Vec<_>>())
     }

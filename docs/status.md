@@ -1,3 +1,18 @@
+# Codisseu 0.1.0-alpha.6 — restauração da sessão
+
+Ao reabrir pelo ícone, o Codisseu retoma a pasta e as abas da última sessão,
+incluindo a ordem e a aba ativa. Se a pasta registrada tiver sido removida,
+escolha a pasta de trabalho uma vez e feche normalmente para gravar a próxima
+sessão. Se apenas algumas abas apontarem para arquivos ausentes, as demais
+voltam com seus grupos, seleção e rolagem. Uma cópia privada dos metadados
+anteriores é guardada antes de atualizar a sessão.
+
+O comando `codisseu .` continua abrindo a pasta indicada no terminal. Veja
+o [guia de instalação Linux](install-linux.md) e o
+[contrato da sessão](project-session-contract-20261113.md).
+
+## Histórico da alpha.5
+
 # Codisseu 0.1.0-alpha.5 — console SQL nativo
 
 O console executa DESCRIBE/DESC, SHOW e EXPLAIN de MySQL/MariaDB, além dos

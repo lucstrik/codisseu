@@ -56,9 +56,10 @@ configurações locais dos providers, sem conteúdo dos documentos ou credenciai
 O leitor também aceita schema1. Restauração não conecta banco nem executa providers. Não há journal de unsaved buffers na M1. Close dirty
 sem `discard=true` é rejeitado. Troca de pasta requer documentos limpos e
 preserva abas ao atualizar a mesma pasta. PersistSession requer idle. Restore
-requer sessão vazia e lê tudo antes de aplicar; erro preserva arquivo de sessão
-e impede sobrescrevê-lo. Cancelar a restauração também não autoriza sobrescrita.
-Arquivos ausentes geram erro visível. A GUI pede
+requer sessão vazia e valida os metadados antes de aplicar. Um workspace ou
+uma aba ausente permite restaurar os demais caminhos e gravar a próxima sessão
+depois de preservar uma cópia privada do JSON antigo. Metadados inválidos,
+erros de leitura e cancelamento mantêm o bloqueio de gravação. A GUI pede
 confirmação antes de descartar mudanças e antes de sair, ou salva e aguarda ack.
 
 ## Evidência desta implementação
