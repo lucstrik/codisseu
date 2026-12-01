@@ -10,6 +10,6 @@ codisseu-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-url = "=2.5.8"
+url = "=2.5.9"
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
