@@ -13,7 +13,7 @@ serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { version = "=1.52.3", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
-sqlx-core = { version = "=0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
+sqlx-core = { version = "=0.9.1", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
 sqlx-postgres = { version = "=0.8.6", features = ["chrono", "bigdecimal", "uuid", "json"] }
 sqlx-mysql = { version = "=0.8.6", features = ["chrono", "bigdecimal", "uuid", "json"] }
 sqlparser = "=0.59.0"
