@@ -24,7 +24,7 @@ tempfile.workspace = true
 quick-xml = "=0.41.0"
 toml = { version = "=1.1.8", default-features = false, features = ["std", "serde", "parse"] }
 notify = "=8.2.1"
-rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 
 codisseu-git.workspace = true
 codisseu-debug.workspace = true
