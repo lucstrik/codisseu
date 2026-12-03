@@ -17,6 +17,27 @@ pub fn is_workspace_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "code-workspace")
 }
 
+/// The conventional project workspace and its containing folder can share
+/// managed database data if the workspace groups only that folder's projects.
+pub(crate) fn database_companion(
+    root: &Path,
+    workspace: Option<(&Path, &[WorkspaceFolder])>,
+) -> Option<PathBuf> {
+    let mut file_name = root.file_name()?.to_os_string();
+    file_name.push(".code-workspace");
+    let conventional = root.join(file_name);
+    let belongs_to_project =
+        |folders: &[WorkspaceFolder]| folders.iter().all(|folder| folder.path.starts_with(root));
+    if let Some((file, folders)) = workspace {
+        return (file == conventional && belongs_to_project(folders)).then(|| root.to_path_buf());
+    }
+    if conventional.canonicalize().ok().as_ref() != Some(&conventional) {
+        return None;
+    }
+    let folders = read_folders(&conventional).ok()?;
+    belongs_to_project(&folders).then_some(conventional)
+}
+
 #[derive(Deserialize)]
 struct File {
     folders: Vec<Folder>,

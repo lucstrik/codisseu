@@ -1667,11 +1667,17 @@ fn read_workspace_directories(
                 }
             }
         }
+        let root = path.parent().ok_or("Workspace sem pasta")?.to_path_buf();
+        let database_project = remote::DatabaseProject {
+            identity: path.clone(),
+            companion: workspace_file::database_companion(&root, Some((&path, &folders))),
+        };
         return Ok(Workspace {
             file: Some(path.clone()),
             folders,
+            database_project,
             encoding: FileEncoding::default(),
-            path: path.parent().ok_or("Workspace sem pasta")?.to_path_buf(),
+            path: root,
             project_encodings,
             entries,
             loaded,
@@ -1712,6 +1718,10 @@ fn read_workspace_directories(
     Ok(Workspace {
         file: None,
         folders: Vec::new(),
+        database_project: remote::DatabaseProject {
+            identity: path.clone(),
+            companion: workspace_file::database_companion(&path, None),
+        },
         project_encodings,
         encoding,
         path,
@@ -1935,7 +1945,11 @@ fn restore_session(
     let mut omitted_database_consoles = false;
     for path in &session.tabs {
         token.check()?;
-        if !remote::restorable_project_console(profile_anchor, workspace_identity, path) {
+        if !remote::restorable_project_console(
+            profile_anchor,
+            workspace.as_ref().map(|w| &w.database_project),
+            path,
+        ) {
             omitted_database_consoles = true;
             continue;
         }

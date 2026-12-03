@@ -66,6 +66,25 @@ pub(super) struct FileReceipt {
 }
 
 impl AppService {
+    pub(super) fn prepare_database_scope(
+        &self,
+        project: &remote::DatabaseProject,
+    ) -> Result<remote::PreparedProjectChange, String> {
+        // Reopening or refreshing the same workspace retains its editor tabs.
+        if self.workspace_path() == Some(project.identity.as_path())
+            && self.remote_db.project() != Some(project)
+            && self
+                .documents
+                .iter()
+                .any(|document| self.remote_db.is_console_path(&document.path))
+        {
+            return Err(
+                "Feche as queries do projeto antes de atualizar seu escopo de banco".into(),
+            );
+        }
+        self.remote_db.prepare_project_change(Some(project.clone()))
+    }
+
     pub(super) fn project_file_command(
         &mut self,
         command: ProjectFileCommand,
@@ -319,14 +338,14 @@ impl AppService {
             FileResultKind::TrashedMany { .. } => "Seleção processada para a Lixeira",
             FileResultKind::Refresh => "Árvore de arquivos atualizada",
         };
-        match refresh {
-            Ok(workspace) => {
-                self.accept_tree(workspace);
-            }
-            Err(error) => {
-                self.project_files.error =
-                    Some(format!("Operação concluída; atualize a árvore: {error}"));
-            }
+        if let Err(error) = refresh.and_then(|workspace| {
+            let database_change = self.prepare_database_scope(&workspace.database_project)?;
+            self.remote_db.apply_project_change(database_change);
+            self.accept_tree(workspace);
+            Ok(())
+        }) {
+            self.project_files.error =
+                Some(format!("Operação concluída; atualize a árvore: {error}"));
         }
         if !failures.is_empty() {
             let details = failures

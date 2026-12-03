@@ -355,13 +355,17 @@ enum Event {
     NativeExport(String),
     Profiles(Vec<ConnectionConfig>),
     ProfilesChanged(Vec<ConnectionConfig>),
-    Saved(Vec<ConnectionConfig>),
-    ReadOnlyApplied(bool),
+    Saved {
+        profiles: Vec<ConnectionConfig>,
+        applied_read_only: Option<bool>,
+        warning: Option<String>,
+    },
     Bindings(BTreeMap<PathBuf, String>),
     Connected(ConnectionConfig),
     ConnectedForQuery(ConnectionConfig),
     Suspended,
     Resumed,
+    SessionClosed(String),
     Disconnected(String),
     CancelFinished,
     Schema(Vec<DbObject>),
@@ -380,25 +384,27 @@ enum Event {
 }
 enum Request {
     Command(Box<RemoteCommand>),
-    Project(Option<PathBuf>),
-    ClaimLegacy(PathBuf),
+    Project(Option<DatabaseProject>),
+    ClaimLegacy(DatabaseProject),
 }
+pub use crate::remote_scope::DatabaseProject;
+
 /// Validated on the caller's frame; fields cannot be fabricated by a caller.
 pub struct PreparedProjectChange {
-    project: Option<PathBuf>,
+    project: Option<DatabaseProject>,
     unchanged: bool,
 }
 /// Session-restore filter for managed query files. Call on a filesystem worker.
 pub fn restorable_project_console(
     anchor: &std::path::Path,
-    project: Option<&std::path::Path>,
+    project: Option<&DatabaseProject>,
     path: &std::path::Path,
 ) -> bool {
     crate::remote_scope::restorable_console(anchor, project, path)
 }
 pub struct RemoteService {
     /// The accepted canonical project identity, independent of datasource IDs.
-    pub project: Option<PathBuf>,
+    project: Option<DatabaseProject>,
     /// Unassigned legacy data is only advertised by existence, never by names.
     pub legacy_available: bool,
     pub console_deleted: Option<PathBuf>,
@@ -439,6 +445,7 @@ pub struct RemoteService {
     busy: bool,
     loading_profiles: bool,
     project_pending: bool,
+    project_load_error: Option<String>,
     project_scoped: bool,
     queued_project: Option<Request>,
     cancel_pending: bool,
@@ -530,6 +537,7 @@ impl RemoteService {
             busy: true,
             loading_profiles: true,
             project_pending: false,
+            project_load_error: None,
             project_scoped,
             queued_project: None,
             cancel_pending: false,
@@ -543,21 +551,30 @@ impl RemoteService {
     pub fn is_busy(&self) -> bool {
         self.busy || self.cancel_pending || self.project_pending
     }
+    pub fn project(&self) -> Option<&DatabaseProject> {
+        self.project.as_ref()
+    }
+    pub fn project_load_error(&self) -> Option<&str> {
+        self.project_load_error.as_deref()
+    }
     /// Queue a metadata transition on the existing connection owner. No file IO
     /// or session close runs on the GUI thread. Old metadata disappears now.
     pub fn set_project(&mut self, project: Option<PathBuf>) -> Result<(), String> {
-        let prepared = self.prepare_project_change(project)?;
+        let prepared = self.prepare_project_change(project.map(|identity| DatabaseProject {
+            identity,
+            companion: None,
+        }))?;
         self.apply_project_change(prepared);
         Ok(())
     }
     pub fn prepare_project_change(
         &self,
-        project: Option<PathBuf>,
+        project: Option<DatabaseProject>,
     ) -> Result<PreparedProjectChange, String> {
         if !self.project_scoped {
             return Err("Este serviço de banco não usa escopo de projeto".into());
         }
-        if self.project == project {
+        if self.project == project && self.project_load_error.is_none() {
             return Ok(PreparedProjectChange {
                 project,
                 unchanged: true,
@@ -634,6 +651,7 @@ impl RemoteService {
         self.import_report = None;
         self.native_export = None;
         self.error = None;
+        self.project_load_error = None;
         self.session_generation = self.session_generation.saturating_add(1);
         self.connection_generation = self.connection_generation.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
@@ -980,6 +998,7 @@ impl RemoteService {
             };
             changed = true;
             let connected_for_query = matches!(&event, Event::ConnectedForQuery(_));
+            let explicit_disconnect = matches!(&event, Event::Disconnected(_));
             match event {
                 Event::ProjectLoaded {
                     directory,
@@ -994,6 +1013,7 @@ impl RemoteService {
                     self.busy = false;
                     self.loading_profiles = false;
                     self.project_pending = false;
+                    self.project_load_error.clone_from(&error);
                     self.status = error
                         .clone()
                         .unwrap_or_else(|| "Bancos do projeto carregados".into());
@@ -1030,19 +1050,26 @@ impl RemoteService {
                 Event::ProfilesChanged(p) => {
                     self.profiles = p;
                 }
-                Event::Saved(p) => {
-                    self.profiles = p;
+                Event::Saved {
+                    profiles,
+                    applied_read_only,
+                    warning,
+                } => {
+                    self.profiles = profiles;
                     self.busy = false;
-                    self.status =
-                        "Configuração salva; Read-only aplicado à mesma conexão SQL; outras opções exigem reconexão"
-                            .into();
-                }
-                Event::ReadOnlyApplied(value) => {
-                    if let Some(active) = &mut self.active {
-                        active.read_only = value;
+                    self.status = "Configuração salva".into();
+                    if let Some(value) = applied_read_only {
+                        if let Some(active) = &mut self.active {
+                            active.read_only = value;
+                        }
+                        self.origin = None;
+                        self.revision += 1;
+                        self.status.push_str("; Read-only aplicado à sessão SQL");
                     }
-                    self.origin = None;
-                    self.revision += 1;
+                    if let Some(warning) = warning {
+                        self.status = warning.clone();
+                        self.error = Some(warning);
+                    }
                 }
                 Event::Profiles(p) => {
                     if self.project_pending {
@@ -1099,14 +1126,16 @@ impl RemoteService {
                     self.cancel_pending = false;
                     self.busy = false;
                 }
-                Event::Disconnected(s) => {
+                Event::SessionClosed(s) | Event::Disconnected(s) => {
                     self.import_preview = None;
                     self.native_export = None;
                     self.active = None;
                     self.suspended = false;
                     self.clear_catalog();
                     self.transaction = false;
-                    self.busy = false;
+                    if explicit_disconnect {
+                        self.busy = false;
+                    }
                     self.status = s;
                 }
                 Event::Schema(o) => {
@@ -1318,8 +1347,7 @@ async fn apply_saved_permission(
     config: &mut Option<ConnectionConfig>,
     session: &mut Option<Session>,
     saved: &ConnectionConfig,
-    tx: &SyncSender<Event>,
-) -> Result<(), String> {
+) -> Result<Option<bool>, String> {
     if let Some(active) = config.as_mut()
         && live_permission_change(active, saved)
     {
@@ -1327,9 +1355,9 @@ async fn apply_saved_permission(
             s.set_read_only(saved.read_only).await?;
         }
         active.read_only = saved.read_only;
-        let _ = tx.send(Event::ReadOnlyApplied(saved.read_only));
+        return Ok(Some(saved.read_only));
     }
-    Ok(())
+    Ok(None)
 }
 fn redact(error: String, password: &str) -> String {
     if password.is_empty() {
@@ -1400,7 +1428,7 @@ struct ProfileMutation {
 }
 fn project_metadata_guard(
     storage: &mut Option<Result<crate::remote_scope::Storage, String>>,
-    project: Option<&std::path::Path>,
+    project: Option<&DatabaseProject>,
     path: &std::path::Path,
 ) -> Result<Option<crate::remote_scope::MetadataLock>, String> {
     storage
@@ -1609,7 +1637,7 @@ fn worker(
     let mut session_generation = 0u64;
     let mut connection_generation = 0u64;
     let mut expired_sql_contexts = BTreeSet::new();
-    let mut current_project: Option<PathBuf> = None;
+    let mut current_project = None;
     let credentials = crate::remote_credentials::CredentialStore::new();
     let mut last = Instant::now();
     loop {
@@ -1634,7 +1662,7 @@ fn worker(
                 } else {
                     "Conexão encerrada após cancelamento"
                 };
-                let _ = tx.send(Event::Disconnected(message.into()));
+                let _ = tx.send(Event::SessionClosed(message.into()));
             }
             config = None;
             password.clear();
@@ -1682,7 +1710,7 @@ fn worker(
                 );
                 config = None;
                 password.clear();
-                Event::Disconnected(message)
+                Event::SessionClosed(message)
             } else {
                 session_generation = session_generation.saturating_add(1);
                 Event::Suspended
@@ -1736,9 +1764,9 @@ fn worker(
                         .map_err(|error| error.clone())?;
                     scope.refresh_owner()?;
                     if claim {
-                        scope.claim(project.as_deref().ok_or("Projeto não selecionado")?)?;
+                        scope.claim(project.as_ref().ok_or("Projeto não selecionado")?)?;
                     }
-                    let next = scope.path(project.as_deref())?;
+                    let next = scope.path(project.as_ref())?;
                     path = next;
                     bindings_path = path.with_extension("console-bindings.json");
                     consoles_dir = path
@@ -1783,7 +1811,13 @@ fn worker(
                 continue;
             }
         };
-        if !profile_writable {
+        if !profile_writable
+            && !matches!(
+                cmd,
+                RemoteCommand::Connect { test: true, .. }
+                    | RemoteCommand::ConnectRemembered { test: true, .. }
+            )
+        {
             if tx.send(Event::Error("Cadastro ou associação de bancos inválido; arquivos preservados. Reabra o projeto após corrigir o arquivo.".into())).is_err() { break; }
             continue;
         }
@@ -1799,8 +1833,8 @@ fn worker(
                 | RemoteCommand::RenameConsole { .. }
                 | RemoteCommand::DeleteConsole(_)
         );
-        let _metadata_scope_guard = if metadata {
-            match project_metadata_guard(&mut storage, current_project.as_deref(), &path) {
+        let metadata_scope_guard = if metadata {
+            match project_metadata_guard(&mut storage, current_project.as_ref(), &path) {
                 Ok(guard) => guard,
                 Err(error) => {
                     if tx.send(Event::Error(error)).is_err() {
@@ -1963,44 +1997,65 @@ fn worker(
                 return Err("Faça Commit ou Rollback antes de alterar Read-only".into());
             }
             match cmd {
-                RemoteCommand::SaveRemembered{config:mut c,password:p}=>{
+                command @ (RemoteCommand::Save(_) | RemoteCommand::SaveRemembered { .. }) => {
+                    let (mut c, secret) = match command {
+                        RemoteCommand::Save(config) => (config, None),
+                        RemoteCommand::SaveRemembered { config, password } => (config, Some(password)),
+                        _ => unreachable!(),
+                    };
                     crate::tls_roots::prepare_saved_certificate(&mut c)?;
-                    let old=profiles.iter().find(|v|v.id==c.id).cloned();
-                    let mutation=ProfileMutation::prepare(&path,&profiles,&c.id)?;
-                    if c.save_credentials {
-                        if !p.is_empty(){credentials.store(&c,p).await.map_err(|e|e.to_string())?;}
-                    } else if old.as_ref().is_some_and(|v|v.save_credentials) {
-                        credentials.delete(&c).await.map_err(|e|e.to_string())?;
+                    let old = profiles.iter().find(|profile| profile.id == c.id).cloned();
+                    let mutation = ProfileMutation::prepare(&path, &profiles, &c.id)?;
+                    let update_credentials = secret.is_some();
+                    if let Some(secret) = secret.filter(|secret| c.save_credentials && !secret.is_empty()) {
+                        credentials.store(&c, secret).await.map_err(|error| error.to_string())?;
                     }
-                    profiles=mutation.commit(Some(c.clone()))?;
-                    apply_saved_permission(&mut config,&mut session,&c,&tx).await?;
-                    if let Some(old)=old.filter(|old|old.save_credentials && !same_credential_target(old,&c))
-                        && let Err(error)=credentials.delete(&old).await {
-                        let _=tx.send(Event::Saved(profiles.clone()));
-                        return Err(error.to_string());
+                    if update_credentials && !c.save_credentials
+                        && let Some(old) = old.as_ref().filter(|old| old.save_credentials)
+                    {
+                        credentials.delete(old).await.map_err(|error| error.to_string())?;
                     }
-                    Ok(Event::Saved(profiles.clone()))
+                    profiles = mutation.commit(Some(c.clone()))?;
+                    let applied_read_only = match apply_saved_permission(&mut config, &mut session, &c).await {
+                        Ok(applied) => applied,
+                        Err(error) => {
+                            let _ = tx.send(Event::ProfilesChanged(profiles.clone()));
+                            return Err(format!("Configuração salva; falha ao aplicar Read-only: {error}"));
+                        }
+                    };
+                    let warning = if update_credentials && c.save_credentials
+                        && let Some(old) = old.filter(|old| old.save_credentials && !same_credential_target(old, &c))
+                        && let Err(error) = credentials.delete(&old).await
+                    {
+                        Some(format!("Configuração salva; falha ao remover a senha anterior: {error}"))
+                    } else {
+                        None
+                    };
+                    Ok(Event::Saved { profiles: profiles.clone(), applied_read_only, warning })
                 },
                 RemoteCommand::DeleteRemembered(id)=>{
                     let mutation=ProfileMutation::prepare(&path,&profiles,&id)?;
                     if let Some(c)=profiles.iter().find(|c|c.id==id && c.save_credentials){credentials.delete(c).await.map_err(|e|e.to_string())?;}
                     profiles=mutation.commit(None)?;
-                    if config.as_ref().is_some_and(|c|c.id==id) { if let Some(s)=session.take(){s.close().await;}config=None;password.clear();prepared_import=None;let _=tx.send(Event::Disconnected("Desconectado".into())); }
+                    if config.as_ref().is_some_and(|c|c.id==id) { if let Some(s)=session.take(){s.close().await;}config=None;password.clear();prepared_import=None;let _=tx.send(Event::SessionClosed("Desconectado".into())); }
                     Ok(Event::Profiles(profiles.clone()))
                 },
-                RemoteCommand::Save(mut c)=>{crate::tls_roots::prepare_saved_certificate(&mut c)?;let mutation=ProfileMutation::prepare(&path,&profiles,&c.id)?;profiles=mutation.commit(Some(c.clone()))?;apply_saved_permission(&mut config,&mut session,&c,&tx).await?;Ok(Event::Saved(profiles.clone()))},
                 RemoteCommand::Delete(id)=>{let mutation=ProfileMutation::prepare(&path,&profiles,&id)?;profiles=mutation.commit(None)?;
-                    if config.as_ref().is_some_and(|c|c.id==id) { if let Some(s)=session.take(){s.close().await;}config=None;password.clear();prepared_import=None;let _=tx.send(Event::Disconnected("Desconectado".into())); }
+                    if config.as_ref().is_some_and(|c|c.id==id) { if let Some(s)=session.take(){s.close().await;}config=None;password.clear();prepared_import=None;let _=tx.send(Event::SessionClosed("Desconectado".into())); }
                     Ok(Event::Profiles(profiles.clone()))},
                 RemoteCommand::Connect{config:mut c,password:mut p,test}=>{
                     crate::tls_roots::prepare_saved_certificate(&mut c)?;
                     // A test also owns the sole connection slot.
-                    if let Some(s)=session.take(){s.close().await;}config=None;password.clear();
+                    if let Some(s) = session.take() { s.close().await; }
+                    if config.take().is_some() {
+                        let _ = tx.send(Event::SessionClosed("Conexão anterior encerrada".into()));
+                    }
+                    password.clear();
                     if credential_connect && c.save_credentials && p.is_empty()
                         && let Some(secret)=credentials.load(&c).await.map_err(|e|e.to_string())? {p=secret.expose().to_owned();}
                     let s=connect_session(&c,&p,cancel.clone()).await.map_err(|e|redact(e,&p))?;
                     if test{s.close().await;Ok(Event::Tested)}else{
-                        let _scope=match project_metadata_guard(&mut storage,current_project.as_deref(),&path){Ok(g)=>g,Err(e)=>{s.close().await;return Err(e)}};
+                        let _scope=match project_metadata_guard(&mut storage,current_project.as_ref(),&path){Ok(g)=>g,Err(e)=>{s.close().await;return Err(e)}};
                         let mutation=match ProfileMutation::prepare(&path,&profiles,&c.id){Ok(m)=>m,Err(e)=>{s.close().await;return Err(e)}};
                         if credential_connect {
                             let update=if c.save_credentials && !p.is_empty() {credentials.store(&c,p.clone()).await}
@@ -2117,6 +2172,8 @@ fn worker(
                 }
             }
         });
+        // An acknowledgement lets another window act on the committed metadata.
+        drop(metadata_scope_guard);
         if force_close && let Some(Session::Sql(sql)) = &mut session {
             sql.mark_interrupted();
         }
@@ -2130,7 +2187,7 @@ fn worker(
             config = None;
             prepared_import = None;
             password.clear();
-            let _ = tx.send(Event::Disconnected(
+            let _ = tx.send(Event::SessionClosed(
                 "Resultado remoto incerto; sessão fechada. Não repetir automaticamente".into(),
             ));
         }
@@ -2142,7 +2199,7 @@ fn worker(
             config = None;
             prepared_import = None;
             password.clear();
-            let _ = tx.send(Event::Disconnected(
+            let _ = tx.send(Event::SessionClosed(
                 "Importação interrompida; reconecte e confira o destino".into(),
             ));
             Ok(Event::ImportReport(ImportReport {
@@ -2221,7 +2278,7 @@ fn worker(
                 prepared_import = None;
                 let e = format!("{} · {closed}", redact(e, &password));
                 password.clear();
-                let _ = tx.send(Event::Disconnected(
+                let _ = tx.send(Event::SessionClosed(
                     "Conexão fechada após erro; reconecte".into(),
                 ));
                 if tx.send(Event::Error(e)).is_err() {
@@ -2282,6 +2339,28 @@ pub(crate) fn validate_catalog_request(request: &CatalogRequest) -> Result<(), S
 #[cfg(test)]
 mod close_message_tests {
     use super::*;
+    #[test]
+    fn session_closure_does_not_complete_a_pending_connection_test() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = RemoteService::new(directory.path().join("profiles.json"));
+        let (events, receiver) = mpsc::sync_channel(8);
+        service.receiver = receiver;
+        service.loading_profiles = false;
+        service.active = Some(ConnectionConfig::default());
+        events
+            .send(Event::SessionClosed("Conexão anterior encerrada".into()))
+            .unwrap();
+        service.poll();
+        assert!(service.active.is_none());
+        assert!(service.is_busy());
+        events
+            .send(Event::Error("Servidor indisponível".into()))
+            .unwrap();
+        service.poll();
+        assert!(!service.is_busy());
+        assert_eq!(service.error.as_deref(), Some("Servidor indisponível"));
+    }
+
     #[test]
     fn saved_console_connect_ack_keeps_slot_busy_and_rejects_missing_source_or_pending_switch() {
         let directory = tempfile::tempdir().unwrap();
