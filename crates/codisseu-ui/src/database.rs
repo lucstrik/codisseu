@@ -1,10 +1,15 @@
 //! Datasources and result editing over the shared application database worker.
 use super::*;
 use codisseu_core::remote::{
-    self, Cell, CellEdit, ConnectionConfig, EditBatch, Engine, MongoAuthentication,
+    self, CatalogGroup, Cell, CellEdit, ConnectionConfig, EditBatch, Engine, MongoAuthentication,
     MongoReadPreference, RemoteCommand, TableRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "database_catalog.rs"]
+mod catalog;
+
+type CatalogKey = (String, CatalogGroup);
 
 #[derive(Default)]
 pub(super) struct DatabaseUi {
@@ -58,8 +63,13 @@ pub(super) struct DatabaseUi {
     pub(super) selected: Option<(usize, usize)>,
     selected_source: Option<String>,
     expanded_namespaces: BTreeSet<String>,
-    catalog_filters: BTreeMap<String, String>,
-    requested_namespaces: BTreeSet<String>,
+    catalog_filters: BTreeMap<CatalogKey, String>,
+    requested_groups: BTreeSet<CatalogKey>,
+    expanded_groups: BTreeSet<CatalogKey>,
+    collapsed_source: bool,
+    server_objects_open: bool,
+    virtual_views_open: bool,
+    selected_catalog_row: Option<egui::Id>,
     expanded_tables: BTreeSet<(String, String)>,
     requested_tables: BTreeSet<(String, String)>,
     pub(super) table: Option<TableRef>,
@@ -211,7 +221,12 @@ impl CodisseuApp {
             self.database_ui.remote_pending_page = None;
             self.database_ui.expanded_namespaces.clear();
             self.database_ui.expanded_tables.clear();
-            self.database_ui.requested_namespaces.clear();
+            self.database_ui.requested_groups.clear();
+            self.database_ui.expanded_groups.clear();
+            self.database_ui.collapsed_source = false;
+            self.database_ui.server_objects_open = false;
+            self.database_ui.virtual_views_open = false;
+            self.database_ui.selected_catalog_row = None;
             self.database_ui.requested_tables.clear();
             self.database_ui.namespaces_requested = false;
             if self.service.remote_db.active.is_some() {
@@ -353,6 +368,7 @@ impl CodisseuApp {
             command,
             RemoteCommand::ListNamespaces
                 | RemoteCommand::CatalogPage(_)
+                | RemoteCommand::ExplorerCatalog { .. }
                 | RemoteCommand::InspectColumns(_)
         ) {
             self.database_ui.catalog_commands += 1;
@@ -425,7 +441,7 @@ impl CodisseuApp {
             .as_ref()
             .is_some_and(|c| c.engine.is_sql());
         self.service.remote_db.clear_catalog();
-        self.database_ui.requested_namespaces.clear();
+        self.database_ui.requested_groups.clear();
         self.database_ui.requested_tables.clear();
         self.database_ui.namespaces_requested = sql;
         self.remote_send(if sql {
@@ -486,7 +502,7 @@ impl CodisseuApp {
         let connected = self.service.remote_db.active.is_some();
         header(ui, self.tokens.tool_header_height, |ui| {
             ui.add_space(12.);
-            ui.label("Database");
+            ui.label(RichText::new("Database Explorer").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.);
                 if db_icon(ui, Icon::Settings, "Data Sources and Drivers", true).clicked() {
@@ -522,18 +538,49 @@ impl CodisseuApp {
                         .as_ref()
                         .is_some_and(|c| c.id == profile.id);
                     let selected = self.database_ui.selected_source.as_ref() == Some(&profile.id);
-                    let response = ui
-                        .push_id(("database.source", &profile.id), |ui| {
-                            datasource_row(
-                                ui,
-                                &profile,
-                                selected || active,
-                                active,
-                                25.,
-                                &self.tokens,
-                            )
-                        })
-                        .inner;
+                    let open = active && !self.database_ui.collapsed_source;
+                    let description = format!(
+                        "{} · {}:{}",
+                        profile.engine.label(),
+                        profile.host,
+                        profile.port
+                    );
+                    let response = components::database_query_row(
+                        ui,
+                        egui::Id::unique(("database.source", &profile.id)),
+                        components::TreeObjectRow {
+                            name: &profile.name,
+                            detail: if active {
+                                if self.service.remote_db.suspended {
+                                    "Em espera"
+                                } else {
+                                    "Conectado"
+                                }
+                            } else {
+                                ""
+                            },
+                            description: &description,
+                            depth: 0,
+                            expanded: Some(open),
+                            selected: selected || active,
+                            icon: Icon::Database,
+                        },
+                        Some(profile.engine),
+                        &self.tokens,
+                    )
+                    .on_hover_text(description);
+                    let clicked_arrow = response.clicked()
+                        && response
+                            .interact_pointer_pos()
+                            .is_some_and(|position| position.x < response.rect.left() + 28.);
+                    let expand_key = response.has_focus()
+                        && ui
+                            .input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowRight));
+                    let collapse_key = response.has_focus()
+                        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowLeft));
+                    if response.clicked() {
+                        response.request_focus();
+                    }
                     if response.clicked() || response.secondary_clicked() {
                         self.database_ui.select(profile.clone());
                     }
@@ -550,10 +597,20 @@ impl CodisseuApp {
                                         .interact_pos()
                                         .is_some_and(|p| response.rect.contains(p))
                             }));
-                    if response.double_clicked() || right_double {
+                    if response.double_clicked()
+                        || right_double
+                        || (!active && (clicked_arrow || expand_key))
+                    {
                         egui::Popup::close_id(ui.ctx(), popup);
+                        if active {
+                            self.database_ui.collapsed_source = false;
+                        }
                         self.connect_datasource(profile.clone());
                     } else {
+                        if active && (clicked_arrow || expand_key || collapse_key) {
+                            self.database_ui.collapsed_source =
+                                collapse_key || (clicked_arrow && open);
+                        }
                         response.context_menu(|ui| {
                             if ui
                                 .add_enabled(
@@ -607,7 +664,7 @@ impl CodisseuApp {
                             }
                         });
                     }
-                    if active {
+                    if active && !self.database_ui.collapsed_source {
                         ui.horizontal(|ui| {
                             ui.add_space(22.);
                             ui.spacing_mut().item_spacing.x = 0.;
@@ -615,52 +672,25 @@ impl CodisseuApp {
                                 self.database_ui.remote_results = true;
                                 self.remote_send(RemoteCommand::CreateConsole);
                             }
-                            if db_icon(ui, Icon::Refresh, "Carregar objetos", !busy).clicked() {
+                            if (profile.engine.is_sql() || profile.engine == Engine::Mongo)
+                                && db_icon(ui, Icon::Refresh, "Carregar objetos", !busy).clicked()
+                            {
                                 self.refresh_remote_catalog();
                             }
                         });
                         ui.scope(|ui| {
                             if profile.engine.is_sql() {
-                                self.sql_catalog_tree(ui, &profile.id);
-                            } else {
-                                for object in self.service.remote_db.objects.clone() {
-                                    let row = components::database_object_row(
-                                        ui,
-                                        egui::Id::unique((
-                                            "nosql.object",
-                                            &profile.id,
-                                            &object.namespace,
-                                            &object.name,
-                                        )),
-                                        components::TreeObjectRow {
-                                            name: &object.name,
-                                            detail: &object.kind,
-                                            description: "Objeto remoto",
-                                            depth: 1,
-                                            expanded: None,
-                                            selected: false,
-                                            icon: Icon::Table,
-                                        },
-                                        color(self.tokens.database_grid_foreground),
-                                        color(self.tokens.database_completion_key),
-                                    );
-                                    row.on_hover_text(&object.namespace);
-                                }
+                                self.sql_catalog_tree(ui, &profile);
+                            } else if profile.engine == Engine::Mongo {
+                                self.mongo_catalog_tree(ui, &profile);
                             }
                         });
                     }
                 }
-                self.saved_queries_tree(ui);
-                if self.service.remote_db.profiles.is_empty()
-                    && !self.database_ui.sqlite
-                    && self.service.remote_db.console_bindings.is_empty()
-                {
-                    egui::ScrollArea::vertical()
-                        .id_salt("database.empty.scroll")
-                        .auto_shrink([false, false])
-                        .codisseu()
-                        .show(ui, |ui| self.database_empty_state(ui));
+                if self.service.remote_db.profiles.is_empty() && !self.database_ui.sqlite {
+                    self.database_empty_state(ui);
                 }
+                self.sqlite_database_panel(ui);
                 ui.add_space(8.);
                 let status = self
                     .service
@@ -669,7 +699,15 @@ impl CodisseuApp {
                     .as_deref()
                     .unwrap_or(&self.service.remote_db.status);
                 if self.service.remote_db.error.is_some() {
-                    crate::status_messages::status_message(ui, status).on_hover_text(status);
+                    crate::status_messages::publish(ui.ctx(), status);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.);
+                        ui.add(
+                            egui::Label::new(RichText::new(status).color(color(self.tokens.error)))
+                                .truncate(),
+                        )
+                        .on_hover_text(status);
+                    });
                 }
                 if self.service.remote_db.transaction {
                     crate::status_messages::status_message(
@@ -685,7 +723,10 @@ impl CodisseuApp {
                         }
                     });
                 }
-                self.sqlite_database_panel(ui);
+                ui.add_space(10.);
+                ui.separator();
+                ui.add_space(4.);
+                self.database_files(ui);
             });
     }
     fn database_empty_state(&mut self, ui: &mut egui::Ui) {
@@ -740,342 +781,6 @@ impl CodisseuApp {
                     }
                 }
             });
-    }
-    pub(super) fn catalog_filter_focused(&self, ctx: &egui::Context) -> bool {
-        self.service
-            .remote_db
-            .active
-            .as_ref()
-            .is_some_and(|source| {
-                self.database_ui
-                    .expanded_namespaces
-                    .iter()
-                    .any(|namespace| {
-                        ctx.memory(|m| {
-                            m.has_focus(egui::Id::unique((
-                                "codisseu.catalog_filter",
-                                source.id.as_str(),
-                                namespace,
-                            )))
-                        })
-                    })
-            })
-    }
-    fn sql_catalog_tree(&mut self, ui: &mut egui::Ui, source: &str) {
-        if !self.service.remote_db.namespaces_loaded {
-            return;
-        }
-        for namespace in self.service.remote_db.namespaces.clone() {
-            let open = self.database_ui.expanded_namespaces.contains(&namespace);
-            let response = components::database_object_row(
-                ui,
-                egui::Id::unique(("db.namespace", source, &namespace)),
-                components::TreeObjectRow {
-                    name: &namespace,
-                    detail: "",
-                    description: "Schema/database · expandir para carregar tabelas",
-                    depth: 1,
-                    expanded: Some(open),
-                    selected: false,
-                    icon: Icon::Schema,
-                },
-                color(self.tokens.database_grid_foreground),
-                color(self.tokens.database_completion_key),
-            );
-            if response.clicked() {
-                response.request_focus();
-            }
-            let keyboard_open = response.has_focus()
-                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight));
-            let keyboard_close = response.has_focus()
-                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft));
-            if response.clicked() || keyboard_open || keyboard_close {
-                if (open && !keyboard_open) || keyboard_close {
-                    self.database_ui.expanded_namespaces.remove(&namespace);
-                    self.database_ui.requested_namespaces.remove(&namespace);
-                } else {
-                    self.database_ui
-                        .expanded_namespaces
-                        .insert(namespace.clone());
-                }
-            }
-            if !self.database_ui.expanded_namespaces.contains(&namespace) {
-                continue;
-            }
-            let mut filter = self
-                .database_ui
-                .catalog_filters
-                .get(&namespace)
-                .cloned()
-                .unwrap_or_default();
-            let mut apply = false;
-            ui.push_id(("catalog.filter", source, &namespace), |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(38.);
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut filter)
-                            .id(egui::Id::unique((
-                                "codisseu.catalog_filter",
-                                source,
-                                &namespace,
-                            )))
-                            .char_limit(256)
-                            .hint_text("Nome da tabela…")
-                            .margin(egui::vec2(4., 2.))
-                            .desired_width(
-                                (ui.available_width() - 26. - ui.spacing().item_spacing.x - 12.)
-                                    .max(40.),
-                            ),
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::accesskit::Role::TextInput,
-                            true,
-                            format!("Filtrar tabelas de {namespace}"),
-                        )
-                    });
-                    apply = (response.has_focus() || response.lost_focus())
-                        && ui.input(|i| i.key_pressed(Key::Enter));
-                    if apply {
-                        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-                    }
-                    apply |= db_icon(
-                        ui,
-                        Icon::Search,
-                        &format!("Aplicar filtro de {namespace}"),
-                        !self.service.remote_db.is_busy(),
-                    )
-                    .clicked();
-                });
-            });
-            self.database_ui
-                .catalog_filters
-                .insert(namespace.clone(), filter.clone());
-            if apply && !self.service.remote_db.is_busy() {
-                self.database_ui
-                    .requested_namespaces
-                    .insert(namespace.clone());
-                self.remote_send(RemoteCommand::CatalogPage(remote::CatalogRequest {
-                    namespace: namespace.clone(),
-                    prefix: filter.clone(),
-                    ..Default::default()
-                }));
-            }
-            if let Some(position) = self
-                .service
-                .remote_db
-                .namespace_pages
-                .get(&namespace)
-                .cloned()
-            {
-                let busy = self.service.remote_db.is_busy();
-                let mut request = None;
-                if position.previous.is_some()
-                    || position.next.is_some()
-                    || position.request.after.is_some()
-                    || position.request.before.is_some()
-                {
-                    ui.horizontal(|ui| {
-                        ui.add_space(38.);
-                        if db_icon(
-                            ui,
-                            Icon::Revert,
-                            &format!("Primeira página de {namespace}"),
-                            !busy
-                                && (position.request.after.is_some()
-                                    || position.request.before.is_some()),
-                        )
-                        .clicked()
-                        {
-                            request = Some(remote::CatalogRequest {
-                                namespace: namespace.clone(),
-                                prefix: position.request.prefix.clone(),
-                                ..Default::default()
-                            });
-                        }
-                        if db_icon(
-                            ui,
-                            Icon::Previous,
-                            &format!("Tabelas anteriores de {namespace}"),
-                            !busy && position.previous.is_some(),
-                        )
-                        .clicked()
-                        {
-                            request = Some(remote::CatalogRequest {
-                                namespace: namespace.clone(),
-                                prefix: position.request.prefix.clone(),
-                                before: position.previous.clone(),
-                                after: None,
-                            });
-                        }
-                        if db_icon(
-                            ui,
-                            Icon::Next,
-                            &format!("Próximas tabelas de {namespace}"),
-                            !busy && position.next.is_some(),
-                        )
-                        .clicked()
-                        {
-                            request = Some(remote::CatalogRequest {
-                                namespace: namespace.clone(),
-                                prefix: position.request.prefix.clone(),
-                                after: position.next.clone(),
-                                before: None,
-                            });
-                        }
-                    });
-                }
-                if let Some(request) = request {
-                    self.remote_send(RemoteCommand::CatalogPage(request));
-                }
-            }
-            let Some(objects) = self
-                .service
-                .remote_db
-                .namespace_objects
-                .get(&namespace)
-                .cloned()
-            else {
-                if !self.service.remote_db.is_busy()
-                    && !self.database_ui.requested_namespaces.contains(&namespace)
-                {
-                    self.database_ui
-                        .requested_namespaces
-                        .insert(namespace.clone());
-                    self.remote_send(RemoteCommand::CatalogPage(remote::CatalogRequest {
-                        namespace: namespace.clone(),
-                        prefix: filter.clone(),
-                        ..Default::default()
-                    }));
-                } else if !self.service.remote_db.is_busy() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(38.);
-                        ui.weak("Tabelas não carregadas");
-                        if db_icon(
-                            ui,
-                            Icon::Refresh,
-                            &format!("Recarregar tabelas de {namespace}"),
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.database_ui.requested_namespaces.remove(&namespace);
-                        }
-                    });
-                }
-                continue;
-            };
-            if objects.is_empty() {
-                ui.indent(("db.empty", &namespace), |ui| {
-                    ui.weak("Nenhuma tabela acessível");
-                });
-            }
-            for object in objects {
-                let key = (namespace.clone(), object.name.clone());
-                let open = self.database_ui.expanded_tables.contains(&key);
-                let response = components::database_object_row(
-                    ui,
-                    egui::Id::unique(("db.table", source, &key)),
-                    components::TreeObjectRow {
-                        name: &object.name,
-                        detail: if object.kind == "VIEW" { "view" } else { "" },
-                        description: "Tabela · expandir colunas; duplo clique abre dados",
-                        depth: 2,
-                        expanded: Some(open),
-                        selected: self
-                            .database_ui
-                            .table
-                            .as_ref()
-                            .is_some_and(|t| t.namespace == namespace && t.name == object.name),
-                        icon: Icon::Table,
-                    },
-                    color(self.tokens.database_grid_foreground),
-                    color(self.tokens.database_completion_key),
-                );
-                if response.clicked() {
-                    response.request_focus();
-                }
-                let table = TableRef {
-                    namespace: namespace.clone(),
-                    name: object.name.clone(),
-                };
-                if response.double_clicked() && !self.service.remote_db.is_busy() {
-                    self.database_ui.remote_results = true;
-                    self.show_activity = true;
-                    self.tool_tab = ToolTab::Results;
-                    self.remote_send(RemoteCommand::LoadTable(table.clone()));
-                } else {
-                    let keyboard_open = response.has_focus()
-                        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight));
-                    let keyboard_close = response.has_focus()
-                        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft));
-                    let arrow_clicked = response.clicked()
-                        && response
-                            .interact_pointer_pos()
-                            .is_some_and(|p| p.x < response.rect.left() + 58.);
-                    if arrow_clicked || keyboard_open || keyboard_close {
-                        if (open && !keyboard_open) || keyboard_close {
-                            self.database_ui.expanded_tables.remove(&key);
-                            self.database_ui.requested_tables.remove(&key);
-                        } else {
-                            self.database_ui.expanded_tables.insert(key.clone());
-                        }
-                    }
-                }
-                if !self.database_ui.expanded_tables.contains(&key) {
-                    continue;
-                }
-                let Some(columns) = self.service.remote_db.table_columns.get(&key).cloned() else {
-                    if !self.service.remote_db.is_busy()
-                        && !self.database_ui.requested_tables.contains(&key)
-                    {
-                        self.database_ui.requested_tables.insert(key.clone());
-                        self.remote_send(RemoteCommand::InspectColumns(table));
-                    } else if !self.service.remote_db.is_busy() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(54.);
-                            ui.weak("Colunas não carregadas");
-                            if db_icon(
-                                ui,
-                                Icon::Refresh,
-                                &format!("Recarregar colunas de {}.{}", key.0, key.1),
-                                true,
-                            )
-                            .clicked()
-                            {
-                                self.database_ui.requested_tables.remove(&key);
-                            }
-                        });
-                    }
-                    continue;
-                };
-                for column in columns {
-                    components::database_object_row(
-                        ui,
-                        egui::Id::unique(("db.column", source, &key, &column.name)),
-                        components::TreeObjectRow {
-                            name: &column.name,
-                            detail: &column.data_type,
-                            description: if column.primary_key {
-                                "Coluna · chave primária"
-                            } else {
-                                "Coluna"
-                            },
-                            depth: 3,
-                            expanded: None,
-                            selected: false,
-                            icon: if column.primary_key {
-                                Icon::PrimaryKey
-                            } else {
-                                Icon::Column
-                            },
-                        },
-                        color(self.tokens.database_grid_foreground),
-                        color(self.tokens.database_completion_key),
-                    );
-                }
-            }
-        }
     }
     fn start_datasource_action(&mut self, action: DatasourceAction) {
         let config = self.database_ui.config.clone();
@@ -2480,9 +2185,10 @@ mod project_scope_tests {
         app.database_ui.result_source = Some(query.clone());
         app.database_ui.sqlite_result_sql = Some("SELECT 'shipping SQLite'".into());
         app.database_ui.sqlite_result_source = Some(query.clone());
-        app.database_ui
-            .catalog_filters
-            .insert("shipping".into(), "private filter".into());
+        app.database_ui.catalog_filters.insert(
+            ("shipping".into(), CatalogGroup::Tables),
+            "private filter".into(),
+        );
         app.database_ui
             .expanded_namespaces
             .insert("shipping".into());

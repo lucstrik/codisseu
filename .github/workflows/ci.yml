@@ -84,6 +84,16 @@ jobs:
         run: |
           cargo test --release --locked -p codisseu-ui --test database_datasources --jobs 2
           cargo test --release --locked -p codisseu-db --lib remote::close_message_tests --jobs 2
+      - name: Testar Database Explorer e biblioteca de arquivos
+        env:
+          CODISSEU_SQL_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+          CODISSEU_SQL_MY_PORT: ${{ job.services.mysql.ports['3306'] }}
+          CODISSEU_SQL_MARIA_PORT: ${{ job.services.mariadb.ports['3306'] }}
+        run: |
+          cargo test --release --locked -p codisseu-db --test explorer_catalog --jobs 2 -- --ignored --test-threads=1
+          cargo test --release --locked -p codisseu-db --test database_files --jobs 2
+          cargo test --release --locked -p codisseu-ui --lib explorer_tests --jobs 2
+          cargo test --release --locked -p codisseu-ui --lib database_queries::tests --jobs 2
       - name: Testar desenhos e isolamento por projeto
         run: |
           cargo test --release --locked -p codisseu-draw --test drawings --jobs 2
@@ -125,8 +135,8 @@ jobs:
         run: |
           cargo fetch --locked
           python3 tools/release_notices.py --output artifacts/ci-notices
-          python3 tools/build_deb.py --core-binary target/release/codisseu --notices artifacts/ci-notices --output dist --version 0.1.0~alpha.7 --maintainer 'Lucas Torres <18267941+lucstrik@users.noreply.github.com>'
-          python3 tools/verify_deb.py --package dist/codisseu_0.1.0-alpha.7_amd64.deb --output artifacts/ci-deb-check
+          python3 tools/build_deb.py --core-binary target/release/codisseu --notices artifacts/ci-notices --output dist --version 0.1.0~alpha.8 --maintainer 'Lucas Torres <18267941+lucstrik@users.noreply.github.com>'
+          python3 tools/verify_deb.py --package dist/codisseu_0.1.0-alpha.8_amd64.deb --output artifacts/ci-deb-check
       - name: Guardar instalador e checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

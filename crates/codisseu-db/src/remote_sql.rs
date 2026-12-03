@@ -5,6 +5,7 @@ use crate::remote::{
     RemoteResult, TableRef,
 };
 use futures_util::TryStreamExt;
+pub(crate) mod explorer_catalog;
 use sqlparser::{
     ast::Statement,
     dialect::{MySqlDialect, PostgreSqlDialect},
@@ -934,12 +935,29 @@ impl SqlSession {
             predicates.join(" AND "),
             if descending { "DESC" } else { "ASC" }
         );
-        let result = self.metadata_rows(&sql).await?;
+        self.catalog_page(request, &sql).await
+    }
+
+    pub async fn explorer_catalog_page(
+        &mut self,
+        group: explorer_catalog::CatalogGroup,
+        request: CatalogRequest,
+    ) -> Result<CatalogPage, String> {
+        let sql = explorer_catalog::query(self.config.engine, group, &request)?;
+        self.catalog_page(request, &sql).await
+    }
+
+    async fn catalog_page(
+        &mut self,
+        request: CatalogRequest,
+        sql: &str,
+    ) -> Result<CatalogPage, String> {
+        let descending = request.before.is_some();
+        let result = self.metadata_rows(sql).await?;
         let more = result.rows.len() > 256;
         let mut objects: Vec<DbObject> = result
             .rows
             .into_iter()
-            .take(256)
             .map(|row| DbObject {
                 namespace: text(&row[0]),
                 name: text(&row[1]),
@@ -947,8 +965,13 @@ impl SqlSession {
                 columns: vec![],
             })
             .collect();
+        // The subquery ORDER BY selects the right candidates. The result
+        // wrapper does not guarantee their return order across drivers.
+        objects.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         if descending {
-            objects.reverse();
+            objects.drain(..objects.len().saturating_sub(256));
+        } else {
+            objects.truncate(256);
         }
         let previous = if (descending && more) || (!descending && request.after.is_some()) {
             objects.first().map(|o| o.name.clone())
@@ -1042,7 +1065,14 @@ impl SqlSession {
         let name = literal(&table.name, self.postgres());
         let sql = if self.postgres() {
             format!(
-                "SELECT c.column_name,CASE WHEN c.is_generated <> 'NEVER' OR c.is_identity='YES' THEN 'generated ' ELSE '' END || pg_catalog.format_type(a.atttypid,a.atttypmod),c.is_nullable,CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage ku ON tc.constraint_name=ku.constraint_name AND tc.constraint_schema=ku.constraint_schema AND tc.table_name=ku.table_name WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema=c.table_schema AND tc.table_name=c.table_name AND ku.column_name=c.column_name) THEN 'YES' ELSE 'NO' END FROM information_schema.columns c JOIN pg_catalog.pg_namespace n ON n.nspname=c.table_schema JOIN pg_catalog.pg_class t ON t.relnamespace=n.oid AND t.relname=c.table_name JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attname=c.column_name WHERE c.table_schema={namespace} AND c.table_name={name} ORDER BY c.ordinal_position LIMIT 257"
+                "SELECT column_name,data_type,is_nullable,primary_key FROM (\
+                 SELECT c.column_name,CASE WHEN c.is_generated <> 'NEVER' OR c.is_identity='YES' THEN 'generated ' ELSE '' END || pg_catalog.format_type(a.atttypid,a.atttypmod) AS data_type,c.is_nullable,CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage ku ON tc.constraint_name=ku.constraint_name AND tc.constraint_schema=ku.constraint_schema AND tc.table_name=ku.table_name WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema=c.table_schema AND tc.table_name=c.table_name AND ku.column_name=c.column_name) THEN 'YES' ELSE 'NO' END AS primary_key,c.ordinal_position \
+                 FROM information_schema.columns c JOIN pg_catalog.pg_namespace n ON n.nspname=c.table_schema JOIN pg_catalog.pg_class t ON t.relnamespace=n.oid AND t.relname=c.table_name JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attname=c.column_name WHERE c.table_schema={namespace} AND c.table_name={name} \
+                 UNION ALL SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,'NO',a.attnum \
+                 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON t.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace \
+                 WHERE n.nspname={namespace} AND t.relname={name} AND t.relkind='m' AND a.attnum>0 AND NOT a.attisdropped \
+                 AND pg_catalog.has_schema_privilege(n.oid,'USAGE') AND pg_catalog.has_column_privilege(t.oid,a.attnum,'SELECT')\
+                 ) AS relation_columns ORDER BY ordinal_position LIMIT 257"
             )
         } else {
             format!(

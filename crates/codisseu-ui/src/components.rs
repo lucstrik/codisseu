@@ -1029,6 +1029,8 @@ fn tree_row_impl(
     if let Some((tint, key_tint, engine)) = database_tints {
         if let Some(engine) = engine {
             paint_database_engine(ui, icon_rect, Some(engine), tint);
+        } else if matches!(row.icon, Icon::File) {
+            paint_document_icon(ui, icon_rect, row.name, tint);
         } else if matches!(row.icon, Icon::Database) && row.depth == 0 {
             // SQLite is the only database root rendered by this object-row adapter.
             paint_database_engine(ui, icon_rect, None, tint);

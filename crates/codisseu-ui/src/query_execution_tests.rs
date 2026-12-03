@@ -345,7 +345,7 @@ fn mysql_and_mongo_real_ctrl_enter_play_and_context_disconnect() {
             } else {
                 assert_eq!(result.rows[0][0], Cell::Number("22".into()));
             }
-            h.get_by_role_and_label(Role::Button, &config.name)
+            h.get_by_role_and_label(Role::TreeItem, &config.name)
                 .click_secondary();
             h.run();
             capture(

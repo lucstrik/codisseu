@@ -76,10 +76,14 @@ pub(crate) fn restorable_console(
     let Ok(anchor) = canonical_anchor(anchor) else {
         return false;
     };
+    let requested = path;
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let legacy = anchor.parent().unwrap_or(Path::new(".")).join("consoles");
-    let managed =
-        path.starts_with(&legacy) || path.starts_with(anchor.with_extension("project-data"));
+    let legacy_files = crate::database_files::root(&anchor.with_extension("datasources.json"));
+    let scoped = anchor.with_extension("project-data");
+    let managed = [requested, path.as_path()].into_iter().any(|path| {
+        path.starts_with(&legacy) || path.starts_with(&legacy_files) || path.starts_with(&scoped)
+    });
     if !managed {
         return true;
     }
@@ -89,6 +93,9 @@ pub(crate) fn restorable_console(
     let Ok(profile) = storage.path(project) else {
         return false;
     };
+    if crate::database_files::restorable(&profile, &path) {
+        return requested == path;
+    }
     let directory = profile.parent().unwrap_or(Path::new(".")).join("consoles");
     if !path.starts_with(&directory) {
         return false;
@@ -250,6 +257,11 @@ impl Storage {
             return Err("Não há cadastro anterior para vincular".into());
         }
         let current = self.path(Some(project))?;
+        if !crate::database_files::list(&current)?.is_empty() {
+            return Err(
+                "O projeto já possui arquivos SQL. O vínculo anterior foi preservado.".into(),
+            );
+        }
         for path in [
             current.clone(),
             current.with_extension("console-bindings.json"),
@@ -325,6 +337,7 @@ fn has_project_data(profile: &Path) -> bool {
         profile.to_path_buf(),
         profile.with_extension("console-bindings.json"),
         profile.with_file_name("consoles"),
+        crate::database_files::root(profile),
     ]
     .into_iter()
     .any(|path| match fs::symlink_metadata(path) {

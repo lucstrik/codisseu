@@ -3,14 +3,14 @@ use super::*;
 impl AppService {
     pub(super) fn delete_database_console(&mut self, path: PathBuf) -> Result<(), String> {
         if !self.pending.is_empty() || self.project_files.pending || self.rename.is_pending() {
-            return Err("Aguarde as operações de arquivos antes de excluir a query".into());
+            return Err("Aguarde as operações de arquivos antes de excluir".into());
         }
         if self
             .documents
             .iter()
             .any(|doc| doc.path == path && doc.is_dirty())
         {
-            return Err("Salve ou descarte as alterações da query antes de excluir".into());
+            return Err("Salve ou descarte as alterações do arquivo SQL antes de excluir".into());
         }
         self.remote_db
             .dispatch(remote::RemoteCommand::DeleteConsole(path))
@@ -33,7 +33,7 @@ impl AppService {
             self.active = self.documents.last().map(|doc| doc.id);
         }
         self.sync_views();
-        self.status = "Query excluída".into();
+        self.status = "Arquivo SQL excluído".into();
     }
 
     pub(super) fn rename_database_console(
@@ -42,9 +42,7 @@ impl AppService {
         name: String,
     ) -> Result<(), String> {
         if !self.pending.is_empty() || self.project_files.pending || self.rename.is_pending() {
-            return Err(
-                "Aguarde a gravação ou abertura de arquivos antes de renomear a query".into(),
-            );
+            return Err("Aguarde a gravação ou abertura de arquivos antes de renomear".into());
         }
         let target = self.remote_db.console_rename_target(&path, &name)?;
         if target != path && self.documents.iter().any(|doc| doc.path == target) {
@@ -71,6 +69,8 @@ impl AppService {
                 doc.path = receipt.path.clone();
             }
         }
-        self.status = receipt.warning.unwrap_or_else(|| "Query renomeada".into());
+        self.status = receipt
+            .warning
+            .unwrap_or_else(|| "Arquivo SQL renomeado".into());
     }
 }

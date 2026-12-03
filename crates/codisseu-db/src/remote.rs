@@ -1,5 +1,6 @@
 //! Remote datasource model and single-session worker. Secrets never serialize.
 pub use crate::mongo_options::{MongoAuthentication, MongoOptions, MongoReadPreference};
+pub use crate::remote_sql::explorer_catalog::{CatalogGroup, CatalogPlacement};
 use crate::transfer::{
     ImportApproval, ImportPreview, ImportReport, ImportRequest, NoSqlImportRequest, TransferRequest,
 };
@@ -291,6 +292,10 @@ pub enum RemoteCommand {
     ListNamespaces,
     InspectNamespace(String),
     CatalogPage(CatalogRequest),
+    ExplorerCatalog {
+        group: CatalogGroup,
+        request: CatalogRequest,
+    },
     CompleteTables {
         namespace: String,
         prefix: String,
@@ -321,6 +326,9 @@ pub enum RemoteCommand {
     Cancel,
     CreateConsole,
     CreateConsoleFor(String),
+    CreateDatabaseFile(DatabaseFileKind),
+    CreateScratchFromTemplate(PathBuf),
+    RefreshDatabaseFiles,
     DeleteConsole(PathBuf),
     RenameConsole {
         path: PathBuf,
@@ -343,8 +351,10 @@ impl std::fmt::Debug for RemoteCommand {
 enum Event {
     ProjectLoaded {
         directory: PathBuf,
+        database_files_directory: PathBuf,
         profiles: Vec<ConnectionConfig>,
         bindings: BTreeMap<PathBuf, String>,
+        database_files: Result<BTreeMap<PathBuf, DatabaseFileKind>, String>,
         error: Option<String>,
         legacy_available: bool,
     },
@@ -361,6 +371,10 @@ enum Event {
         warning: Option<String>,
     },
     Bindings(BTreeMap<PathBuf, String>),
+    DatabaseFiles {
+        catalogue: Result<BTreeMap<PathBuf, DatabaseFileKind>, String>,
+        refresh: bool,
+    },
     Connected(ConnectionConfig),
     ConnectedForQuery(ConnectionConfig),
     Suspended,
@@ -371,6 +385,7 @@ enum Event {
     Schema(Vec<DbObject>),
     Namespaces(Vec<String>),
     NamespaceObjects(CatalogPage),
+    ExplorerCatalog(CatalogGroup, CatalogPage),
     CompletionTables(CatalogPage),
     TableColumns(TableRef, Vec<RemoteColumn>),
     Result(RemoteResult, Option<(TableRef, Vec<RemoteColumn>)>),
@@ -387,6 +402,7 @@ enum Request {
     Project(Option<DatabaseProject>),
     ClaimLegacy(DatabaseProject),
 }
+pub use crate::database_files::DatabaseFileKind;
 pub use crate::remote_scope::DatabaseProject;
 
 /// Validated on the caller's frame; fields cannot be fabricated by a caller.
@@ -423,6 +439,7 @@ pub struct RemoteService {
     pub namespaces_loaded: bool,
     pub namespace_objects: BTreeMap<String, Vec<DbObject>>,
     pub namespace_pages: BTreeMap<String, CatalogPosition>,
+    pub explorer_catalog: BTreeMap<(String, CatalogGroup), CatalogPage>,
     pub completion_tables: BTreeMap<(String, String), Vec<DbObject>>,
     pub completion_more: std::collections::BTreeSet<(String, String)>,
     pub table_columns: BTreeMap<(String, String), Vec<RemoteColumn>>,
@@ -441,7 +458,10 @@ pub struct RemoteService {
     pub suspended: bool,
     pub console_path: Option<PathBuf>,
     pub console_bindings: BTreeMap<PathBuf, String>,
+    pub database_files: BTreeMap<PathBuf, DatabaseFileKind>,
+    pub database_files_error: Option<String>,
     console_directory: PathBuf,
+    database_files_directory: PathBuf,
     busy: bool,
     loading_profiles: bool,
     project_pending: bool,
@@ -520,6 +540,7 @@ impl RemoteService {
             namespace_objects: BTreeMap::new(),
             table_columns: BTreeMap::new(),
             namespace_pages: BTreeMap::new(),
+            explorer_catalog: BTreeMap::new(),
             completion_tables: BTreeMap::new(),
             completion_more: Default::default(),
             result: None,
@@ -533,7 +554,10 @@ impl RemoteService {
             suspended: false,
             console_path: None,
             console_bindings: BTreeMap::new(),
+            database_files: BTreeMap::new(),
+            database_files_error: None,
             console_directory,
+            database_files_directory: crate::database_files::root(&initial_path),
             busy: true,
             loading_profiles: true,
             project_pending: false,
@@ -617,7 +641,10 @@ impl RemoteService {
                 "Conclua as operações e transações antes de vincular os bancos anteriores".into(),
             );
         }
-        if !self.profiles.is_empty() || !self.console_bindings.is_empty() {
+        if !self.profiles.is_empty()
+            || !self.console_bindings.is_empty()
+            || !self.database_files.is_empty()
+        {
             return Err(
                 "Este projeto já possui conexões ou queries; seus dados foram preservados".into(),
             );
@@ -636,6 +663,8 @@ impl RemoteService {
         self.active = None;
         self.profiles.clear();
         self.console_bindings.clear();
+        self.database_files.clear();
+        self.database_files_error = None;
         self.console_path = None;
         self.console_deleted = None;
         self.console_renamed = None;
@@ -665,6 +694,12 @@ impl RemoteService {
     pub fn is_console_path(&self, path: &std::path::Path) -> bool {
         self.console_bindings.contains_key(path) || path.starts_with(&self.console_directory)
     }
+    pub fn is_managed_database_path(&self, path: &std::path::Path) -> bool {
+        self.is_console_path(path) || path.starts_with(&self.database_files_directory)
+    }
+    pub fn has_database_file(&self, path: &std::path::Path) -> bool {
+        self.console_bindings.contains_key(path) || self.database_files.contains_key(path)
+    }
     pub fn console_delete_pending(&self) -> bool {
         self.console_delete_pending
     }
@@ -676,6 +711,9 @@ impl RemoteService {
         path: &std::path::Path,
         name: &str,
     ) -> Result<PathBuf, String> {
+        if self.database_files.contains_key(path) {
+            return crate::console_files::target(path, name);
+        }
         if !self.console_bindings.contains_key(path) {
             return Err("Query não cadastrada".into());
         }
@@ -692,6 +730,7 @@ impl RemoteService {
         self.namespaces_loaded = false;
         self.namespace_objects.clear();
         self.namespace_pages.clear();
+        self.explorer_catalog.clear();
         self.completion_tables.clear();
         self.completion_more.clear();
         self.table_columns.clear();
@@ -710,6 +749,21 @@ impl RemoteService {
     }
     pub fn worker_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+    fn accept_database_files(
+        &mut self,
+        catalogue: Result<BTreeMap<PathBuf, DatabaseFileKind>, String>,
+    ) {
+        match catalogue {
+            Ok(files) => {
+                self.database_files = files;
+                self.database_files_error = None;
+            }
+            Err(error) => {
+                self.database_files.clear();
+                self.database_files_error = Some(error);
+            }
+        }
     }
     pub fn dispatch(&mut self, cmd: RemoteCommand) -> Result<(), String> {
         let saved = match &cmd {
@@ -733,7 +787,7 @@ impl RemoteService {
         }
         let deleting = matches!(&cmd, RemoteCommand::DeleteConsole(_));
         let renaming = if let RemoteCommand::DeleteConsole(path) = &cmd {
-            if !self.console_bindings.contains_key(path) {
+            if !self.has_database_file(path) {
                 return Err("Query não cadastrada".into());
             }
             Some(path.clone())
@@ -900,6 +954,14 @@ impl RemoteService {
         }
         match &cmd {
             RemoteCommand::CatalogPage(request) => validate_catalog_request(request)?,
+            RemoteCommand::ExplorerCatalog { group, request } => {
+                let engine = self
+                    .active
+                    .as_ref()
+                    .ok_or("Conecte um datasource primeiro")?
+                    .engine;
+                crate::remote_sql::explorer_catalog::validate_request(engine, *group, request)?;
+            }
             RemoteCommand::CompleteTables { namespace, prefix } => {
                 validate_catalog_request(&CatalogRequest {
                     namespace: namespace.clone(),
@@ -1002,14 +1064,18 @@ impl RemoteService {
             match event {
                 Event::ProjectLoaded {
                     directory,
+                    database_files_directory,
                     profiles,
                     bindings,
+                    database_files,
                     error,
                     legacy_available,
                 } => {
                     self.console_directory = directory;
+                    self.database_files_directory = database_files_directory;
                     self.profiles = profiles;
                     self.console_bindings = bindings;
+                    self.accept_database_files(database_files);
                     self.busy = false;
                     self.loading_profiles = false;
                     self.project_pending = false;
@@ -1089,6 +1155,19 @@ impl RemoteService {
                     if self.loading_profiles {
                         self.loading_profiles = false;
                         self.busy = false;
+                    }
+                }
+                Event::DatabaseFiles { catalogue, refresh } => {
+                    if self.project_pending {
+                        continue;
+                    }
+                    self.accept_database_files(catalogue);
+                    if refresh {
+                        self.busy = false;
+                        self.status = self
+                            .database_files_error
+                            .clone()
+                            .unwrap_or_else(|| "Arquivos SQL atualizados".into());
                     }
                 }
                 Event::Connected(c) | Event::ConnectedForQuery(c) => {
@@ -1179,6 +1258,21 @@ impl RemoteService {
                         },
                     );
                     self.namespace_objects.insert(namespace, page.objects);
+                    self.busy = false;
+                }
+                Event::ExplorerCatalog(group, page) => {
+                    let key = (page.request.namespace.clone(), group);
+                    if !self.explorer_catalog.contains_key(&key)
+                        && self.explorer_catalog.len() >= 32
+                    {
+                        self.explorer_catalog.pop_first();
+                    }
+                    self.status = format!(
+                        "{} · {} objetos nesta página",
+                        group.label(),
+                        page.objects.len()
+                    );
+                    self.explorer_catalog.insert(key, page);
                     self.busy = false;
                 }
                 Event::CompletionTables(page) => {
@@ -1527,6 +1621,7 @@ fn resumes_idle_session(command: &RemoteCommand) -> bool {
             | RemoteCommand::ListNamespaces
             | RemoteCommand::InspectNamespace(_)
             | RemoteCommand::CatalogPage(_)
+            | RemoteCommand::ExplorerCatalog { .. }
             | RemoteCommand::CompleteTables { .. }
             | RemoteCommand::InspectColumns(_)
             | RemoteCommand::LoadTable(_)
@@ -1627,6 +1722,10 @@ fn worker(
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     bindings.retain(|p, id| p.starts_with(&consoles_dir) && id.len() <= 1024);
+    let _ = tx.send(Event::DatabaseFiles {
+        catalogue: crate::database_files::list(&path),
+        refresh: false,
+    });
     let _ = tx.send(Event::Bindings(bindings.clone()));
     let mut prepared_import: Option<(String, u64, u64, u64, PreparedImport)> = None;
     let mut preview_sequence = 0u64;
@@ -1796,11 +1895,18 @@ fn worker(
                 let available = storage
                     .as_ref()
                     .is_some_and(|s| s.as_ref().is_ok_and(|s| s.legacy_available()));
+                let database_files = if error.is_none() {
+                    crate::database_files::list(&path)
+                } else {
+                    Ok(BTreeMap::new())
+                };
                 if tx
                     .send(Event::ProjectLoaded {
                         directory: consoles_dir.clone(),
+                        database_files_directory: crate::database_files::root(&path),
                         profiles: profiles.clone(),
                         bindings: bindings.clone(),
+                        database_files,
                         error,
                         legacy_available: available,
                     })
@@ -1830,6 +1936,9 @@ fn worker(
                 | RemoteCommand::DeleteRemembered(_)
                 | RemoteCommand::CreateConsole
                 | RemoteCommand::CreateConsoleFor(_)
+                | RemoteCommand::CreateDatabaseFile(_)
+                | RemoteCommand::CreateScratchFromTemplate(_)
+                | RemoteCommand::RefreshDatabaseFiles
                 | RemoteCommand::RenameConsole { .. }
                 | RemoteCommand::DeleteConsole(_)
         );
@@ -1924,6 +2033,7 @@ fn worker(
                 | RemoteCommand::ListNamespaces
                 | RemoteCommand::InspectNamespace(_)
                 | RemoteCommand::CatalogPage(_)
+                | RemoteCommand::ExplorerCatalog { .. }
                 | RemoteCommand::CompleteTables { .. }
                 | RemoteCommand::InspectColumns(_)
                 | RemoteCommand::LoadTable(_)
@@ -2071,12 +2181,42 @@ fn worker(
                         expired_sql_contexts.remove(&c.id);config=Some(c.clone());password=p;session=Some(s);session_generation=session_generation.saturating_add(1);connection_generation=connection_generation.saturating_add(1);Ok(Event::Connected(c))}
                 },
                 RemoteCommand::Disconnect=>{let message=closed_message(config.as_ref().map(|c|c.engine),"Desconectado");if let Some(s)=session.take(){s.close().await}config=None;password.clear();Ok(Event::Disconnected(message))},
+                command @ (RemoteCommand::CreateDatabaseFile(_) | RemoteCommand::CreateScratchFromTemplate(_)) => {
+                    let (kind, source) = match command {
+                        RemoteCommand::CreateDatabaseFile(kind) => (kind, None),
+                        RemoteCommand::CreateScratchFromTemplate(source) => (DatabaseFileKind::Scratch, Some(source)),
+                        _ => unreachable!(),
+                    };
+                    let _lock = crate::database_files::lock(&path)?;
+                    let mut files = crate::database_files::list(&path)?;
+                    let file = crate::database_files::create(&path, kind, source.as_deref(), &mut files)?;
+                    let _ = tx.send(Event::DatabaseFiles { catalogue: Ok(files), refresh: false });
+                    Ok(Event::Console(file))
+                },
+                RemoteCommand::RefreshDatabaseFiles => Ok(Event::DatabaseFiles {
+                    catalogue: crate::database_files::list(&path),
+                    refresh: true,
+                }),
                 command @ (RemoteCommand::CreateConsole | RemoteCommand::CreateConsoleFor(_)) => {
                     let c=match command { RemoteCommand::CreateConsoleFor(id)=>profiles.iter().find(|c|c.id==id).ok_or("Fonte não cadastrada")?, _=>config.as_ref().ok_or("Conecte um datasource primeiro")? };
                     let _lock=crate::remote_scope::MetadataLock::acquire(&bindings_path)?;
                     bindings=read_bindings(&bindings_path,&consoles_dir)?;
                     let file=crate::console_files::create(&consoles_dir,&bindings_path,&mut bindings,c)?;
                     let _=tx.send(Event::Bindings(bindings.clone()));Ok(Event::Console(file))
+                },
+                RemoteCommand::DeleteConsole(source) if source.starts_with(crate::database_files::root(&path)) => {
+                    let _lock = crate::database_files::lock(&path)?;
+                    let mut files = crate::database_files::list(&path)?;
+                    crate::database_files::delete(&path, &source, &mut files)?;
+                    let _ = tx.send(Event::DatabaseFiles { catalogue: Ok(files), refresh: false });
+                    Ok(Event::ConsoleDeleted(source))
+                },
+                RemoteCommand::RenameConsole { path: source, name } if source.starts_with(crate::database_files::root(&path)) => {
+                    let _lock = crate::database_files::lock(&path)?;
+                    let mut files = crate::database_files::list(&path)?;
+                    let receipt = crate::database_files::rename(&path, &source, &name, &mut files)?;
+                    let _ = tx.send(Event::DatabaseFiles { catalogue: Ok(files), refresh: false });
+                    Ok(Event::ConsoleRenamed(receipt))
                 },
                 RemoteCommand::DeleteConsole(source)=>{
                     let _lock=crate::remote_scope::MetadataLock::acquire(&bindings_path)?;
@@ -2134,6 +2274,7 @@ fn worker(
                         (RemoteCommand::ListNamespaces,Session::Sql(s))=>s.namespaces().await.map(Event::Namespaces),
                         (RemoteCommand::InspectNamespace(namespace),Session::Sql(s))=>s.inspect_namespace_page(CatalogRequest {namespace,..Default::default()}).await.map(Event::NamespaceObjects),
                         (RemoteCommand::CatalogPage(request),Session::Sql(s))=>s.inspect_namespace_page(request).await.map(Event::NamespaceObjects),
+                        (RemoteCommand::ExplorerCatalog{group,request},Session::Sql(s))=>s.explorer_catalog_page(group,request).await.map(|page|Event::ExplorerCatalog(group,page)),
                         (RemoteCommand::CompleteTables{namespace,prefix},Session::Sql(s))=>s.inspect_namespace_page(CatalogRequest{namespace,prefix,..Default::default()}).await.map(Event::CompletionTables),
                         (RemoteCommand::InspectColumns(table),Session::Sql(s))=>s.columns_for_table(&table).await.map(|columns| Event::TableColumns(table,columns)),
                         (RemoteCommand::Inspect,Session::NoSql(s))=>s.schema(cfg).await.map(Event::Schema),
@@ -2305,7 +2446,7 @@ fn closed_message(engine: Option<Engine>, reason: &str) -> String {
     }
 }
 
-fn validate_catalog_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_catalog_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 1024 || name.contains(['\0', '\n', '\r']) {
         Err("Nome de namespace/tabela inválido ou excede 1024 bytes".into())
     } else {

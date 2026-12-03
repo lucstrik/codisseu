@@ -1,9 +1,19 @@
 //! Saved query catalog, available independently of a live datasource or workspace.
 use super::*;
-use codisseu_core::remote::{ConnectionConfig, RemoteCommand};
+use codisseu_core::remote::{ConnectionConfig, DatabaseFileKind, RemoteCommand};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 pub(super) struct QueryLibrary {
-    expanded: bool,
-    collapsed_sources: std::collections::BTreeSet<String>,
+    scratches_and_consoles: bool,
+    scratches: bool,
+    consoles: bool,
+    extensions: bool,
+    sql_tools: bool,
+    templates: bool,
+    expanded_project_paths: BTreeSet<PathBuf>,
+    collapsed_sources: BTreeSet<String>,
     rename: Option<Rename>,
     delete: Option<ConnectionConfig>,
     delete_query: Option<DeleteQuery>,
@@ -11,11 +21,13 @@ pub(super) struct QueryLibrary {
 
 struct DeleteQuery {
     path: PathBuf,
+    sql_file: bool,
     submitted: bool,
     error: Option<String>,
 }
 struct Rename {
     path: PathBuf,
+    sql_file: bool,
     name: String,
     focus: bool,
     submitted: Option<PathBuf>,
@@ -24,7 +36,13 @@ struct Rename {
 impl Default for QueryLibrary {
     fn default() -> Self {
         Self {
-            expanded: true,
+            scratches_and_consoles: true,
+            scratches: true,
+            consoles: true,
+            extensions: true,
+            sql_tools: true,
+            templates: true,
+            expanded_project_paths: Default::default(),
             collapsed_sources: Default::default(),
             rename: None,
             delete: None,
@@ -109,6 +127,54 @@ pub(super) fn query_label(
     }
 }
 
+fn toggle_database_folder(ui: &egui::Ui, row: &egui::Response, expanded: bool) -> bool {
+    if row.clicked() {
+        row.request_focus();
+        return true;
+    }
+    row.has_focus()
+        && ui.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::Enter)
+                || input.consume_key(
+                    Modifiers::NONE,
+                    if expanded {
+                        Key::ArrowLeft
+                    } else {
+                        Key::ArrowRight
+                    },
+                )
+        })
+}
+
+fn database_folder(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    id: &str,
+    name: &str,
+    depth: usize,
+    expanded: &mut bool,
+) -> bool {
+    let row = components::database_object_row(
+        ui,
+        egui::Id::unique(id),
+        components::TreeObjectRow {
+            name,
+            detail: "",
+            description: "",
+            depth,
+            expanded: Some(*expanded),
+            selected: false,
+            icon: Icon::Folder,
+        },
+        color(tokens.text),
+        color(tokens.muted),
+    );
+    if toggle_database_folder(ui, &row, *expanded) {
+        *expanded = !*expanded;
+    }
+    *expanded
+}
+
 impl CodisseuApp {
     pub(super) fn query_library_modal_open(&self) -> bool {
         self.query_library.rename.is_some()
@@ -122,6 +188,7 @@ impl CodisseuApp {
             .to_string_lossy()
             .into_owned();
         self.query_library.rename = Some(Rename {
+            sql_file: self.service.remote_db.database_files.contains_key(&path),
             path,
             name,
             focus: true,
@@ -131,6 +198,7 @@ impl CodisseuApp {
     }
     pub(super) fn delete_query_dialog(&mut self, path: PathBuf) {
         self.query_library.delete_query = Some(DeleteQuery {
+            sql_file: self.service.remote_db.database_files.contains_key(&path),
             path,
             submitted: false,
             error: None,
@@ -142,34 +210,260 @@ impl CodisseuApp {
     pub(super) fn query_file_label(&self, path: &std::path::Path) -> String {
         query_label(&self.service.remote_db, path, false)
     }
-    pub(super) fn saved_queries_tree(&mut self, ui: &mut egui::Ui) {
-        let mut groups = std::collections::BTreeMap::<String, Vec<PathBuf>>::new();
-        for (path, id) in &self.service.remote_db.console_bindings {
-            groups.entry(id.clone()).or_default().push(path.clone());
+    pub(super) fn database_files(&mut self, ui: &mut egui::Ui) {
+        let enabled = !self.service.remote_db.is_busy();
+        ui.horizontal(|ui| {
+            ui.set_min_height(self.tokens.tool_header_height);
+            ui.add_space(12.);
+            ui.label(RichText::new("Files").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.);
+                let new = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        components::icon_button(ui, Icon::NewFile, "Novo arquivo SQL", false, 24.)
+                    })
+                    .inner;
+                egui::Popup::menu(&new).show(|ui| {
+                    for (label, kind) in [
+                        ("Novo scratch SQL", DatabaseFileKind::Scratch),
+                        ("Novo template SQL", DatabaseFileKind::Template),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.create_database_file(kind);
+                            ui.close();
+                        }
+                    }
+                });
+                let refresh = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        components::icon_button(
+                            ui,
+                            Icon::Refresh,
+                            "Atualizar arquivos SQL",
+                            false,
+                            24.,
+                        )
+                    })
+                    .inner;
+                if refresh.clicked() {
+                    self.remote_send(RemoteCommand::RefreshDatabaseFiles);
+                }
+            });
+        });
+        self.database_project_files(ui);
+        if let Some(error) = &self.service.remote_db.database_files_error {
+            ui.label(RichText::new(error).color(color(self.tokens.error)));
         }
-        if groups.is_empty() {
-            return;
+        let section = database_folder(
+            ui,
+            &self.tokens,
+            "database.files.workbench",
+            "Scratches and Consoles",
+            0,
+            &mut self.query_library.scratches_and_consoles,
+        );
+        if section {
+            if database_folder(
+                ui,
+                &self.tokens,
+                "database.files.consoles",
+                "Database Consoles",
+                1,
+                &mut self.query_library.consoles,
+            ) {
+                self.saved_queries_tree(ui);
+            }
+            if database_folder(
+                ui,
+                &self.tokens,
+                "database.files.scratches",
+                "Scratches",
+                1,
+                &mut self.query_library.scratches,
+            ) {
+                self.database_file_rows(ui, DatabaseFileKind::Scratch, 2);
+            }
         }
+        if database_folder(
+            ui,
+            &self.tokens,
+            "database.files.extensions",
+            "Extensions",
+            0,
+            &mut self.query_library.extensions,
+        ) && database_folder(
+            ui,
+            &self.tokens,
+            "database.files.sql-tools",
+            "Database Tools and SQL",
+            1,
+            &mut self.query_library.sql_tools,
+        ) && database_folder(
+            ui,
+            &self.tokens,
+            "database.files.templates",
+            "SQL Templates",
+            2,
+            &mut self.query_library.templates,
+        ) {
+            self.database_file_rows(ui, DatabaseFileKind::Template, 3);
+        }
+    }
+
+    fn create_database_file(&mut self, kind: DatabaseFileKind) {
+        match kind {
+            DatabaseFileKind::Scratch => {
+                self.query_library.scratches_and_consoles = true;
+                self.query_library.scratches = true;
+            }
+            DatabaseFileKind::Template => {
+                self.query_library.extensions = true;
+                self.query_library.sql_tools = true;
+                self.query_library.templates = true;
+            }
+        }
+        self.remote_send(RemoteCommand::CreateDatabaseFile(kind));
+    }
+
+    fn database_file_rows(&mut self, ui: &mut egui::Ui, kind: DatabaseFileKind, depth: usize) {
+        let files: Vec<_> = self
+            .service
+            .remote_db
+            .database_files
+            .iter()
+            .filter(|(_, entry)| **entry == kind)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in files {
+            self.database_file_row(ui, path, None, depth, true);
+        }
+    }
+
+    fn database_project_files(&mut self, ui: &mut egui::Ui) {
+        let declarative = self.service.workspace_file.is_some();
+        for root in self.service.workspace_roots() {
+            let name = self
+                .service
+                .workspace_folder_name(&root)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    root.file_name()
+                        .unwrap_or(root.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                });
+            self.database_project_folder(ui, &root, &name, 0);
+            if !self.query_library.expanded_project_paths.contains(&root) {
+                continue;
+            }
+            let entries = &self.service.entries;
+            let (start, depth_offset) = if declarative {
+                let Some(index) = entries
+                    .iter()
+                    .position(|entry| entry.depth == 0 && entry.path == root)
+                else {
+                    continue;
+                };
+                (index + 1, 0)
+            } else {
+                (0, 1)
+            };
+            let mut hidden_depth = None;
+            let mut visible = Vec::new();
+            for (index, entry) in entries.iter().enumerate().skip(start) {
+                if declarative && entry.depth == 0 {
+                    break;
+                }
+                if hidden_depth.is_some_and(|depth| entry.depth > depth) {
+                    continue;
+                }
+                visible.push(index);
+                hidden_depth = (entry.is_dir
+                    && !self
+                        .query_library
+                        .expanded_project_paths
+                        .contains(&entry.path))
+                .then_some(entry.depth);
+            }
+            // The shared outer scroller clips rows. Do not construct every widget
+            // when an opened directory has thousands of immediate children.
+            let height = 24. + ui.spacing().item_spacing.y;
+            let offset = ui.next_widget_position().y;
+            let clip = ui.clip_rect();
+            let first =
+                (((clip.top() - offset) / height).floor().max(0.) as usize).min(visible.len());
+            let last = ((clip.bottom() - offset) / height).ceil().max(0.) as usize;
+            let last = last.saturating_add(1).clamp(first, visible.len());
+            ui.add_space(first as f32 * height);
+            for &index in &visible[first..last] {
+                let entry = self.service.entries[index].clone();
+                let depth = entry.depth + depth_offset;
+                if entry.is_dir {
+                    let name = entry
+                        .path
+                        .file_name()
+                        .unwrap_or(entry.path.as_os_str())
+                        .to_string_lossy();
+                    self.database_project_folder(ui, &entry.path, &name, depth);
+                } else {
+                    self.database_file_row(ui, entry.path, None, depth, false);
+                }
+            }
+            ui.add_space((visible.len() - last) as f32 * height);
+        }
+    }
+
+    fn database_project_folder(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        name: &str,
+        depth: usize,
+    ) {
+        let expanded = self.query_library.expanded_project_paths.contains(path);
         let row = components::database_object_row(
             ui,
-            egui::Id::unique("database.queries"),
+            egui::Id::unique(("database.files.project-folder", path)),
             components::TreeObjectRow {
-                name: "Queries",
+                name,
                 detail: "",
-                description: "Queries salvas por conexão",
-                depth: 0,
-                expanded: Some(self.query_library.expanded),
+                description: "Pasta do projeto",
+                depth,
+                expanded: Some(expanded),
                 selected: false,
                 icon: Icon::Folder,
             },
             color(self.tokens.text),
             color(self.tokens.muted),
-        );
-        if row.clicked() {
-            self.query_library.expanded = !self.query_library.expanded;
+        )
+        .on_hover_text(path.display().to_string());
+        if toggle_database_folder(ui, &row, expanded) {
+            if expanded {
+                self.query_library.expanded_project_paths.remove(path);
+            } else {
+                self.query_library
+                    .expanded_project_paths
+                    .insert(path.to_path_buf());
+                if !self.service.tree_directory_loaded(path) {
+                    self.send(Command::LoadDirectory(path.to_path_buf()));
+                }
+            }
         }
-        if !self.query_library.expanded {
-            return;
+        if expanded && let Some(error) = self.service.tree_directory_error(path) {
+            row.on_hover_text(error);
+        }
+    }
+
+    fn saved_queries_tree(&mut self, ui: &mut egui::Ui) {
+        let mut groups: BTreeMap<String, Vec<PathBuf>> = self
+            .service
+            .remote_db
+            .profiles
+            .iter()
+            .map(|profile| (profile.id.clone(), Vec::new()))
+            .collect();
+        for (path, id) in &self.service.remote_db.console_bindings {
+            groups.entry(id.clone()).or_default().push(path.clone());
         }
         let mut groups: Vec<_> = groups
             .into_iter()
@@ -188,6 +482,13 @@ impl CodisseuApp {
         });
         for (caption, id, mut files) in groups {
             let expanded = !self.query_library.collapsed_sources.contains(&id);
+            let engine = self
+                .service
+                .remote_db
+                .profiles
+                .iter()
+                .find(|config| config.id == id)
+                .map(|config| config.engine);
             let row = components::database_query_row(
                 ui,
                 egui::Id::unique(("database.queries.source", &id)),
@@ -195,53 +496,88 @@ impl CodisseuApp {
                     name: &caption,
                     detail: "",
                     description: "Queries desta conexão",
-                    depth: 1,
-                    expanded: Some(expanded),
+                    depth: 2,
+                    expanded: (!files.is_empty()).then_some(expanded),
                     selected: false,
                     icon: Icon::Folder,
                 },
-                self.service
-                    .remote_db
-                    .profiles
-                    .iter()
-                    .find(|config| config.id == id)
-                    .map(|config| config.engine),
+                engine,
                 &self.tokens,
             );
-            if row.clicked() {
+            row.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::accesskit::Role::TreeItem,
+                    ui.is_enabled(),
+                    format!("Consoles de {caption}"),
+                )
+            });
+            if !files.is_empty() && toggle_database_folder(ui, &row, expanded) {
                 if expanded {
                     self.query_library.collapsed_sources.insert(id.clone());
                 } else {
                     self.query_library.collapsed_sources.remove(&id);
                 }
             }
+            if engine.is_some() {
+                row.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.service.remote_db.is_busy(),
+                            egui::Button::new("Nova query"),
+                        )
+                        .clicked()
+                    {
+                        self.query_library.collapsed_sources.remove(&id);
+                        self.remote_send(RemoteCommand::CreateConsoleFor(id.clone()));
+                        ui.close();
+                    }
+                });
+            }
             if !expanded {
                 continue;
             }
             files.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then(a.cmp(b)));
             for path in files {
-                self.saved_query_row(ui, path, &caption);
+                self.database_file_row(ui, path, Some(&caption), 3, true);
             }
         }
     }
-    fn saved_query_row(&mut self, ui: &mut egui::Ui, path: PathBuf, source: &str) {
+    fn database_file_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: PathBuf,
+        source: Option<&str>,
+        depth: usize,
+        managed: bool,
+    ) {
         let label = self.query_file_label(&path);
+        let template =
+            self.service.remote_db.database_files.get(&path) == Some(&DatabaseFileKind::Template);
         let selected = self
             .service
             .active_document()
             .is_some_and(|doc| doc.path == path);
-        let description = format!("{source} · duplo clique para abrir · F2 para renomear");
+        let detail = source.map_or_else(String::new, |source| format!("[{source}]"));
+        let description = if managed {
+            "Duplo clique para abrir · F2 para renomear"
+        } else {
+            "Duplo clique para abrir"
+        };
         let row = components::database_query_row(
             ui,
             egui::Id::unique(("database.query", &path)),
             components::TreeObjectRow {
                 name: &path.file_name().unwrap_or_default().to_string_lossy(),
-                detail: &format!("[{source}]"),
-                description: &description,
-                depth: 2,
+                detail: &detail,
+                description,
+                depth,
                 expanded: None,
                 selected,
-                icon: Icon::Code,
+                icon: if source.is_some() {
+                    Icon::Code
+                } else {
+                    Icon::File
+                },
             },
             query_engine(&self.service.remote_db, &path),
             &self.tokens,
@@ -259,20 +595,63 @@ impl CodisseuApp {
             self.send(Command::OpenFile(path.clone()));
             self.focus_editor = true;
         }
-        if row.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)) {
+        if managed && row.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)) {
             self.rename_query_dialog(path.clone());
         }
         row.context_menu(|ui| {
-            if ui.button("Abrir query").clicked() {
+            if ui
+                .button(if source.is_some() {
+                    "Abrir query"
+                } else {
+                    "Abrir arquivo"
+                })
+                .clicked()
+            {
                 self.send(Command::OpenFile(path.clone()));
                 self.focus_editor = true;
                 ui.close();
             }
-            if ui.button("Renomear query…").clicked() {
+            if template {
+                let clean = !self
+                    .service
+                    .documents
+                    .iter()
+                    .any(|doc| doc.path == path && doc.is_dirty());
+                if ui
+                    .add_enabled(
+                        clean && !self.service.remote_db.is_busy(),
+                        egui::Button::new("Usar template em novo scratch"),
+                    )
+                    .on_disabled_hover_text("Salve o template antes de usar")
+                    .clicked()
+                {
+                    self.query_library.scratches_and_consoles = true;
+                    self.query_library.scratches = true;
+                    self.remote_send(RemoteCommand::CreateScratchFromTemplate(path.clone()));
+                    ui.close();
+                }
+            }
+            if managed
+                && ui
+                    .button(if source.is_some() {
+                        "Renomear query…"
+                    } else {
+                        "Renomear arquivo…"
+                    })
+                    .clicked()
+            {
                 self.rename_query_dialog(path.clone());
                 ui.close();
             }
-            if ui.button("Excluir query…").clicked() {
+            if managed
+                && ui
+                    .button(if source.is_some() {
+                        "Excluir query…"
+                    } else {
+                        "Excluir arquivo…"
+                    })
+                    .clicked()
+            {
                 self.delete_query_dialog(path.clone());
                 ui.close();
             }
@@ -283,13 +662,9 @@ impl CodisseuApp {
             && let Some(target) = &state.submitted
             && !self.service.remote_db.is_busy()
         {
-            if self.service.remote_db.console_bindings.contains_key(target)
+            if self.service.remote_db.has_database_file(target)
                 && (self.service.remote_db.error.is_none()
-                    || !self
-                        .service
-                        .remote_db
-                        .console_bindings
-                        .contains_key(&state.path))
+                    || !self.service.remote_db.has_database_file(&state.path))
             {
                 let old = state.path.clone();
                 let new = target.clone();
@@ -316,11 +691,19 @@ impl CodisseuApp {
                 .show(ctx, |ui| {
                     ui.set_width(400.);
                     self.tokens.form_style(ui);
-                    ui.heading("Renomear query");
-                    ui.label(&query_caption);
                     let state = self.query_library.rename.as_mut().unwrap();
+                    ui.heading(if state.sql_file {
+                        "Renomear arquivo SQL"
+                    } else {
+                        "Renomear query"
+                    });
+                    ui.label(&query_caption);
                     let busy = state.submitted.is_some();
-                    let label = ui.label("Nome da query:");
+                    let label = ui.label(if state.sql_file {
+                        "Nome do arquivo:"
+                    } else {
+                        "Nome da query:"
+                    });
                     let input = ui
                         .add_enabled(
                             !busy,
@@ -334,7 +717,7 @@ impl CodisseuApp {
                         state.focus = false;
                     }
                     if let Some(error) = &state.error {
-                        crate::status_messages::status_message(ui, error);
+                        ui.label(RichText::new(error).color(color(self.tokens.error)));
                     }
                     ui.horizontal(|ui| {
                         apply = ui
@@ -381,12 +764,7 @@ impl CodisseuApp {
             && !self.service.remote_db.is_busy()
         {
             let state = self.query_library.delete_query.as_mut().unwrap();
-            if !self
-                .service
-                .remote_db
-                .console_bindings
-                .contains_key(&state.path)
-            {
+            if !self.service.remote_db.has_database_file(&state.path) {
                 if self.database_ui.result_source.as_ref() == Some(&state.path) {
                     self.database_ui.result_source = None;
                 }
@@ -409,11 +787,11 @@ impl CodisseuApp {
                 .show(ctx, |ui| {
                     ui.set_width(400.);
                     self.tokens.form_style(ui);
-                    ui.heading("Excluir query");
                     let state = self.query_library.delete_query.as_ref().unwrap();
+                    ui.heading(if state.sql_file { "Excluir arquivo SQL" } else { "Excluir query" });
                     ui.label(&query_caption);
                     ui.label("O arquivo será excluído permanentemente. Os dados do banco serão preservados.");
-                    if let Some(error) = &state.error { crate::status_messages::status_message(ui, error); }
+                    if let Some(error) = &state.error { ui.label(RichText::new(error).color(color(self.tokens.error))); }
                     ui.horizontal(|ui| {
                         apply = ui.add_enabled(!state.submitted, self.tokens.dialog_button("Excluir", true)).clicked();
                         close = ui.add_enabled(!state.submitted, self.tokens.dialog_button("Cancelar", false)).clicked();
@@ -517,10 +895,112 @@ mod tests {
         (dir, h)
     }
     #[test]
+    fn database_files_open_project_paths_and_use_saved_templates_without_connecting() {
+        use egui::accesskit::Role;
+        let (folder, mut h) = harness();
+        let project = folder.path().join("own-files");
+        let scripts = project.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let project_sql = scripts.join("own-query.sql");
+        std::fs::write(&project_sql, "SELECT 7;\n").unwrap();
+        h.state_mut()
+            .service
+            .dispatch(Command::OpenWorkspace(project))
+            .unwrap();
+        settle(&mut h);
+        h.get_by_role_and_label(Role::TreeItem, "own-files").click();
+        settle(&mut h);
+        h.get_by_role_and_label(Role::TreeItem, "scripts").click();
+        settle(&mut h);
+        h.get_by_role_and_label(Role::TreeItem, "own-query.sql")
+            .click();
+        h.run();
+        h.key_press(Key::Enter);
+        settle(&mut h);
+        assert_eq!(
+            h.state().service.active_document().unwrap().path,
+            project_sql
+        );
+
+        h.get_by_label("Novo arquivo SQL").click();
+        h.run();
+        h.get_by_label("Novo template SQL").click();
+        settle(&mut h);
+        let template = h.state().service.active_document().unwrap().path.clone();
+        assert_eq!(
+            h.state().service.remote_db.database_files.get(&template),
+            Some(&DatabaseFileKind::Template)
+        );
+        assert!(
+            h.state()
+                .service
+                .remote_db
+                .console_target(&template)
+                .unwrap()
+                .is_none()
+        );
+        h.get_by_role(Role::MultilineTextInput).click();
+        h.run();
+        h.event(egui::Event::Text("SELECT 42;".into()));
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        settle(&mut h);
+        assert_eq!(std::fs::read_to_string(&template).unwrap(), "SELECT 42;");
+
+        h.get_by_role_and_label(Role::TreeItem, "template-1.sql")
+            .scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(Role::TreeItem, "template-1.sql")
+            .click_secondary();
+        h.run();
+        h.get_by_label("Usar template em novo scratch").click();
+        settle(&mut h);
+        let scratch = h.state().service.active_document().unwrap().path.clone();
+        assert_eq!(
+            h.state().service.remote_db.database_files.get(&scratch),
+            Some(&DatabaseFileKind::Scratch)
+        );
+        assert_eq!(std::fs::read_to_string(&scratch).unwrap(), "SELECT 42;");
+        assert!(h.state().service.remote_db.console_bindings.is_empty());
+        assert!(h.state().service.remote_db.active.is_none());
+        if let Some(output) = std::env::var_os("CODISSEU_DATABASE_FILES_RENDER") {
+            h.render().unwrap().save(output).unwrap();
+        }
+
+        h.get_by_role_and_label(Role::TreeItem, "scratch-1.sql")
+            .scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(Role::TreeItem, "scratch-1.sql")
+            .click_secondary();
+        h.run();
+        h.get_by_label("Renomear arquivo…").click();
+        h.run();
+        h.get_by_label("Nome do arquivo:").click();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(egui::Event::Text("Pedidos".into()));
+        h.run();
+        h.get_by_label("Renomear").click();
+        settle(&mut h);
+        let renamed = h.state().service.active_document().unwrap().path.clone();
+        assert_eq!(renamed.file_name().unwrap(), "Pedidos.sql");
+        assert!(!scratch.exists());
+
+        h.get_by_role_and_label(Role::TreeItem, "Pedidos.sql")
+            .click_secondary();
+        h.run();
+        h.get_by_label("Excluir arquivo…").click();
+        h.run();
+        h.get_by_label("Excluir").click();
+        settle(&mut h);
+        assert!(!renamed.exists());
+        assert_eq!(std::fs::read_to_string(&template).unwrap(), "SELECT 42;");
+    }
+
+    #[test]
     fn saved_query_catalog_rename_from_tab_and_delete_source_preserve_query() {
         let (_dir, mut h) = harness();
         settle(&mut h);
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Fixture SQL")
+        h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Fixture SQL")
             .click_secondary();
         h.run();
         assert!(h.query_by_label("Excluir…").is_some());
@@ -601,7 +1081,7 @@ mod tests {
             h.state().service.active_document().unwrap().text(),
             "SELECT 1;\n"
         );
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Fixture SQL")
+        h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Fixture SQL")
             .click_secondary();
         h.run();
         h.get_by_label("Excluir…").click();
@@ -623,7 +1103,7 @@ mod tests {
                 .keys()
                 .any(|p| p.file_name().unwrap() == "Pedidos.sql" && p.exists())
         );
-        assert!(h.query_by_label("Queries").is_some());
+        assert!(h.query_by_label("Database Consoles").is_some());
         assert!(
             h.state()
                 .service
@@ -693,7 +1173,10 @@ mod tests {
         }
         let tree = egui::accesskit::Role::TreeItem;
         for name in ["DEV", "QA", "PROD", "Cache"] {
-            assert!(h.query_by_role_and_label(tree, name).is_some());
+            assert!(
+                h.query_by_role_and_label(tree, &format!("Consoles de {name}"))
+                    .is_some()
+            );
         }
         for name in ["DEV", "QA", "PROD"] {
             assert!(
@@ -713,7 +1196,7 @@ mod tests {
                 .len(),
             4
         );
-        h.get_by_role_and_label(tree, "QA").click();
+        h.get_by_role_and_label(tree, "Consoles de QA").click();
         h.run();
         assert!(
             h.query_by_role_and_label(tree, "query-1.sql [QA]")
@@ -723,7 +1206,7 @@ mod tests {
             h.query_by_role_and_label(tree, "query-1.sql [DEV]")
                 .is_some()
         );
-        h.get_by_role_and_label(tree, "QA").click();
+        h.get_by_role_and_label(tree, "Consoles de QA").click();
         h.run();
         h.get_by_role_and_label(tree, "query-1.sql [DEV]")
             .click_secondary();
@@ -794,10 +1277,10 @@ mod tests {
         settle(&mut h);
         let mut first = None;
         for name in [
-            "ExampleGroup QA",
-            "ExampleGroup PROD",
+            "TotalExpress QA",
+            "TotalExpress PROD",
             "Cache Redis",
-            "ExampleGroup DEV",
+            "TotalExpress DEV",
         ] {
             h.state_mut()
                 .service
@@ -823,7 +1306,7 @@ mod tests {
         let button = egui::accesskit::Role::Button;
         let end = h.get_by_label("Mais ações do grupo").rect().left();
         let active = h
-            .get_by_role_and_label(button, "query-1 [ExampleGroup DEV]")
+            .get_by_role_and_label(button, "query-1 [TotalExpress DEV]")
             .rect();
         assert!(
             active.left() > 200. && active.right() <= end + 1.,
@@ -839,7 +1322,7 @@ mod tests {
             .unwrap();
         settle(&mut h);
         let active = h
-            .get_by_role_and_label(button, "query-1 [ExampleGroup QA]")
+            .get_by_role_and_label(button, "query-1 [TotalExpress QA]")
             .rect();
         assert!(
             active.left() > 200. && active.right() <= end + 1.,
