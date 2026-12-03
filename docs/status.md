@@ -1,3 +1,15 @@
+# Codisseu 0.1.0-alpha.9 — tempo da consulta no editor
+
+Execute uma seleção ou a instrução sob o cursor pela barra do editor ou com
+**Ctrl+Enter**. Um cronômetro aparece na margem, na primeira linha do comando.
+Quando a consulta termina com sucesso, a margem mostra o tempo medido pelo
+serviço de banco. A marca acompanha o documento ao trocar de aba e é removida
+quando seu conteúdo muda. Falhas e cancelamentos encerram a contagem.
+
+Veja o [contrato do tempo da consulta](query-timing-contract.md).
+
+## Histórico da alpha.8
+
 # Codisseu 0.1.0-alpha.8 — Explorer de banco e arquivos
 
 O Database Explorer organiza as conexões em schemas e grupos de objetos com

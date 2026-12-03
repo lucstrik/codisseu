@@ -1,5 +1,6 @@
 //! Datasources and result editing over the shared application database worker.
 use super::*;
+use crate::query_execution::{QueryBackend, QueryTimings, SelectedQuery};
 use codisseu_core::remote::{
     self, CatalogGroup, Cell, CellEdit, ConnectionConfig, EditBatch, Engine, MongoAuthentication,
     MongoReadPreference, RemoteCommand, TableRef,
@@ -36,6 +37,7 @@ pub(super) struct DatabaseUi {
     pub(super) remote_page_starts: Vec<u64>,
     pub(super) sqlite_page_starts: Vec<u64>,
     pub(super) pending_result_source: Option<Option<PathBuf>>,
+    pub(super) query_timings: QueryTimings,
     sqlite_revision: Option<u64>,
     config: ConnectionConfig,
     password: String,
@@ -242,6 +244,14 @@ impl CodisseuApp {
                 self.database_ui.edit = None;
             }
         }
+        let remote_elapsed = self.service.remote_db.result.as_ref().and_then(|result| {
+            (self.database_ui.revision != self.service.remote_db.revision
+                && self.database_ui.pending_sql.is_some())
+            .then_some(result.elapsed_ms)
+        });
+        self.database_ui
+            .query_timings
+            .sync(&self.service, remote_elapsed);
         // Catalog lifetime belongs to the session, independently of panel visibility.
         // A loaded snapshot can also have come from SQL completion while hidden.
         if !self.service.remote_db.namespaces_loaded
@@ -1097,8 +1107,8 @@ impl CodisseuApp {
                 self.tool_tab = ToolTab::Results;
                 return;
             }
-            let sql = match self.selected_execution_sql() {
-                Ok(sql) => sql,
+            let SelectedQuery { sql, origin, .. } = match self.selected_query() {
+                Ok(query) => query,
                 Err(error) => {
                     self.service.remote_db.error = Some(error);
                     self.database_ui.remote_results = true;
@@ -1121,6 +1131,9 @@ impl CodisseuApp {
             self.database_ui.output = false;
             match self.service.dispatch(Command::RemoteDatabase(command)) {
                 Ok(()) => {
+                    self.database_ui
+                        .query_timings
+                        .start(origin, QueryBackend::Remote);
                     self.database_ui.table = None;
                     self.database_ui.page_offset = 0;
                     self.database_ui.pending_result_source = Some(Some(path));

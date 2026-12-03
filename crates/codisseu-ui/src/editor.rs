@@ -20,6 +20,7 @@ mod multi;
 mod navigation_gutter;
 mod phpdoc;
 mod python;
+mod query_timing;
 mod selection_highlight;
 mod soft_wrap;
 #[cfg(test)]
@@ -636,11 +637,18 @@ impl CodisseuApp {
         };
         // Reserve Git independently of the PHP/navigation and debug lanes.
         // Keeping the slot even with no changes avoids shifting code on stage.
-        let gutter_width = self.tokens.editor_git_lane_width
+        let base_gutter_width = self.tokens.editor_git_lane_width
             + navigation_width
             + blame_width
             + self.tokens.editor_gutter_width
             + (count.to_string().len().saturating_sub(2) as f32) * 7.;
+        let timing_marker = self.query_timing_marker(id, doc.version, ui.ctx());
+        let timing_width = if timing_marker.is_some() {
+            query_timing::lane_width(all.width(), base_gutter_width)
+        } else {
+            0.
+        };
+        let gutter_width = base_gutter_width + timing_width;
         let code = egui::Rect::from_min_max(
             all.min + egui::vec2(gutter_width + 8., self.tokens.editor_top_padding),
             all.max - egui::vec2(0., self.tokens.editor_bottom_padding),
@@ -888,6 +896,7 @@ impl CodisseuApp {
         let mut breakpoint_toggle = None;
         let mut breakpoint_targets = Vec::new();
         let mut authorship_targets = Vec::new();
+        let mut timing_target = None;
         let debug_source = matches!(
             extension.as_str(),
             "php"
@@ -1942,6 +1951,29 @@ impl CodisseuApp {
                                 [75, 80, 89]
                             }),
                         );
+                        if timing_width > 0.
+                            && doc.version == initial_version
+                            && view.composition.is_none()
+                            && inline_display.is_none()
+                            && let Some((marker_line, text)) = &timing_marker
+                            && *marker_line == line
+                        {
+                            // The timing lane sits after the number/Git marks and
+                            // before the editor's fold, debug and authorship lanes.
+                            let right = code.left()
+                                - blame_width
+                                - self
+                                    .tokens
+                                    .editor_breakpoint_center_offset
+                                    .max(self.tokens.editor_fold_center_offset)
+                                - 11.;
+                            let row = egui::Rect::from_min_max(
+                                egui::pos2(right - timing_width, row_y),
+                                egui::pos2(right, row_y + line_height),
+                            );
+                            timing_target =
+                                query_timing::paint(&gutter_painter, row, text, &self.tokens);
+                        }
                     }
                 }
                 gutter_painter.rect_filled(
@@ -2048,6 +2080,15 @@ impl CodisseuApp {
                 );
                 view.stamp = Some((doc.version, selection));
             });
+        if let (Some(rect), Some((line, text))) = (timing_target, &timing_marker) {
+            query_timing::accessible_label(
+                ui,
+                egui::Id::unique(("codisseu.query-timing", view_id, id)),
+                rect,
+                *line,
+                text,
+            );
+        }
         // The ScrollArea clips input to the code region. Gutter hit targets must
         // belong to this parent UI, just as their painting uses the group clip.
         let mut gutter_action = None;

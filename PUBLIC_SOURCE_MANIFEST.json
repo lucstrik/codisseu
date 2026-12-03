@@ -62,9 +62,9 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "f70ac2598ff9a2e50122279ed135f5b523a7d0bc9e4ea067b8c286f534cc5829",
-      "source_sha256": "f70ac2598ff9a2e50122279ed135f5b523a7d0bc9e4ea067b8c286f534cc5829",
-      "bytes": 7712,
+      "sha256": "722de8686713bba1d5981183fd7f17d639b13d2c0eff7a1c23b2238ed2b41101",
+      "source_sha256": "722de8686713bba1d5981183fd7f17d639b13d2c0eff7a1c23b2238ed2b41101",
+      "bytes": 7902,
       "mode": "0o644",
       "transformations": []
     },
@@ -134,8 +134,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "09315ee47a0b6a7317249ee4d91c5aa603146b0e6fb5b49c5b385a89b883e904",
-      "source_sha256": "09315ee47a0b6a7317249ee4d91c5aa603146b0e6fb5b49c5b385a89b883e904",
+      "sha256": "bbd54682f20911e2c45d006ab4771c1561ee97e583ac92fb4366cb11a90c3a02",
+      "source_sha256": "bbd54682f20911e2c45d006ab4771c1561ee97e583ac92fb4366cb11a90c3a02",
       "bytes": 10578,
       "mode": "0o644",
       "transformations": []
@@ -1994,9 +1994,9 @@
     },
     {
       "path": "crates/codisseu-db/src/lib.rs",
-      "sha256": "6da00e2340d4c6c407f5e78a6f260b760416c8a7e601251c903d8f576a34ecf2",
-      "source_sha256": "6da00e2340d4c6c407f5e78a6f260b760416c8a7e601251c903d8f576a34ecf2",
-      "bytes": 37241,
+      "sha256": "8a1cbbd3850a3a8c183434455e7a14afc73785ed8f3725f374f2c3c8eb3030bb",
+      "source_sha256": "8a1cbbd3850a3a8c183434455e7a14afc73785ed8f3725f374f2c3c8eb3030bb",
+      "bytes": 37397,
       "mode": "0o644",
       "transformations": []
     },
@@ -2131,9 +2131,9 @@
     },
     {
       "path": "crates/codisseu-db/src/sql_text.rs",
-      "sha256": "0e2e3b54e8cb15659b5bc3c73141dea7dfa05a4e1444cc597722c180c619cf58",
-      "source_sha256": "0e2e3b54e8cb15659b5bc3c73141dea7dfa05a4e1444cc597722c180c619cf58",
-      "bytes": 9527,
+      "sha256": "ea0d15ca7e94cc3c0dbe6b78ea2000dc86c432745f45b74482c61eca04484e54",
+      "source_sha256": "ea0d15ca7e94cc3c0dbe6b78ea2000dc86c432745f45b74482c61eca04484e54",
+      "bytes": 10076,
       "mode": "0o644",
       "transformations": []
     },
@@ -2408,9 +2408,9 @@
     },
     {
       "path": "crates/codisseu-db/tests/sql_text.rs",
-      "sha256": "9bbfe208a8688e5aa9f1b7a0ee7019fabd3cce32b5644157dae0bfcecb243c75",
-      "source_sha256": "9bbfe208a8688e5aa9f1b7a0ee7019fabd3cce32b5644157dae0bfcecb243c75",
-      "bytes": 5414,
+      "sha256": "681d0c4ff0e84cae955683a02ab09fec73283fc518ad01f61dc0b4ed2e24b457",
+      "source_sha256": "681d0c4ff0e84cae955683a02ab09fec73283fc518ad01f61dc0b4ed2e24b457",
+      "bytes": 5919,
       "mode": "0o644",
       "transformations": []
     },
@@ -5392,9 +5392,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/capabilities.rs",
-      "sha256": "8e00a67230c3ccdb187d9b92ee0a789c1a06c27122e8cf4a3970c79f937a7499",
-      "source_sha256": "8e00a67230c3ccdb187d9b92ee0a789c1a06c27122e8cf4a3970c79f937a7499",
-      "bytes": 66030,
+      "sha256": "68c37c26d4765a1368b5aa461ff80fb901b5f37f55af808788d7bbd85c2b2bbb",
+      "source_sha256": "68c37c26d4765a1368b5aa461ff80fb901b5f37f55af808788d7bbd85c2b2bbb",
+      "bytes": 66199,
       "mode": "0o644",
       "transformations": []
     },
@@ -5496,9 +5496,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/database.rs",
-      "sha256": "c272bc991cac5e4925034d7d7e792a29f78350b55801dc58bd822513e466ef82",
-      "source_sha256": "c272bc991cac5e4925034d7d7e792a29f78350b55801dc58bd822513e466ef82",
-      "bytes": 105780,
+      "sha256": "7959a9e15907c43d48b6c8fc0681ff8b8e192b8c390fae8b2a298905041f4aa5",
+      "source_sha256": "7959a9e15907c43d48b6c8fc0681ff8b8e192b8c390fae8b2a298905041f4aa5",
+      "bytes": 106438,
       "mode": "0o644",
       "transformations": []
     },
@@ -5744,9 +5744,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/editor.rs",
-      "sha256": "5498c050883a98fa61ebcdcee69dc6ad259ffadcdb9c909d8b1c7afe9cff5f29",
-      "source_sha256": "5498c050883a98fa61ebcdcee69dc6ad259ffadcdb9c909d8b1c7afe9cff5f29",
-      "bytes": 118062,
+      "sha256": "05fd691261b538eefb5a47d84cc128da671550590cc94784aaaf26090fc93a83",
+      "source_sha256": "05fd691261b538eefb5a47d84cc128da671550590cc94784aaaf26090fc93a83",
+      "bytes": 120066,
       "mode": "0o644",
       "transformations": []
     },
@@ -5899,6 +5899,14 @@
       "sha256": "c701882c238fc07fe685b06b8c7e8b4a1ad41c86daa88a1b312542252f37806b",
       "source_sha256": "c701882c238fc07fe685b06b8c7e8b4a1ad41c86daa88a1b312542252f37806b",
       "bytes": 3772,
+      "mode": "0o644",
+      "transformations": []
+    },
+    {
+      "path": "crates/codisseu-ui/src/editor/query_timing.rs",
+      "sha256": "8e857adf6a40740df2ea801a47f701537e57d11a44982227a14ba53e04df178b",
+      "source_sha256": "8e857adf6a40740df2ea801a47f701537e57d11a44982227a14ba53e04df178b",
+      "bytes": 7454,
       "mode": "0o644",
       "transformations": []
     },
@@ -6568,17 +6576,17 @@
     },
     {
       "path": "crates/codisseu-ui/src/query_execution.rs",
-      "sha256": "8c77e6faa641fd68960df425fe4de883fadd5706a62fddfc4603cc994d80172b",
-      "source_sha256": "8c77e6faa641fd68960df425fe4de883fadd5706a62fddfc4603cc994d80172b",
-      "bytes": 2907,
+      "sha256": "b244baeaf80fa707f8790cd7302a76626a8c9fa19c621a2f550b7ea03667755c",
+      "source_sha256": "b244baeaf80fa707f8790cd7302a76626a8c9fa19c621a2f550b7ea03667755c",
+      "bytes": 6087,
       "mode": "0o644",
       "transformations": []
     },
     {
       "path": "crates/codisseu-ui/src/query_execution_tests.rs",
-      "sha256": "ccdd2dd8af92a8aed3d85416b5b6179400021c5564000fe3ea84d84a3fcf21b6",
-      "source_sha256": "ccdd2dd8af92a8aed3d85416b5b6179400021c5564000fe3ea84d84a3fcf21b6",
-      "bytes": 23658,
+      "sha256": "6732fb9f388a6d1c6d94333bef631a65ea3430cbf2724ad9022544e9a563e215",
+      "source_sha256": "6732fb9f388a6d1c6d94333bef631a65ea3430cbf2724ad9022544e9a563e215",
+      "bytes": 29238,
       "mode": "0o644",
       "transformations": []
     },
@@ -7707,8 +7715,8 @@
     },
     {
       "path": "docs/install-linux.md",
-      "sha256": "0b69e207e6f6581b3b3a8c530ec50b0c6749b5f3395fb49ade20e7cdbcfcd059",
-      "source_sha256": "0b69e207e6f6581b3b3a8c530ec50b0c6749b5f3395fb49ade20e7cdbcfcd059",
+      "sha256": "05ce03ec02d262d8c6896aedd0d33883dde2ba33a08cb18a6bb5ca3d1795b470",
+      "source_sha256": "05ce03ec02d262d8c6896aedd0d33883dde2ba33a08cb18a6bb5ca3d1795b470",
       "bytes": 5118,
       "mode": "0o644",
       "transformations": []
@@ -7946,6 +7954,14 @@
       ]
     },
     {
+      "path": "docs/query-timing-contract.md",
+      "sha256": "bb5b7ca170b699a6ca665eba145cdbfe37f28a334e87fbc8973888f565cca169",
+      "source_sha256": "bb5b7ca170b699a6ca665eba145cdbfe37f28a334e87fbc8973888f565cca169",
+      "bytes": 2120,
+      "mode": "0o644",
+      "transformations": []
+    },
+    {
       "path": "docs/quick-fixes-contract.md",
       "sha256": "195817682fdbebf85c4fbeb96e9b24a59b74b9bc1e6e4e4aa8b31fec9c8371ed",
       "source_sha256": "195817682fdbebf85c4fbeb96e9b24a59b74b9bc1e6e4e4aa8b31fec9c8371ed",
@@ -7992,9 +8008,9 @@
     },
     {
       "path": "docs/status.md",
-      "sha256": "263fe814c792c5b7922d01adc6ddb43c91a2952ede014ef881e0b651463a57e2",
+      "sha256": "d4f0723ee08e39107a066a83a79dbbd7dfb07a2ad863c08d8f636ef0e0184450",
       "source_sha256": null,
-      "bytes": 14437,
+      "bytes": 14975,
       "mode": "0o644",
       "transformations": [
         {
@@ -22089,8 +22105,8 @@
     },
     {
       "path": "tools/build_deb.py",
-      "sha256": "89b81efb3ca5eeac5bb05e4ae81f76e19a8bccd33f677f296a7e7a7f9c26bd60",
-      "source_sha256": "89b81efb3ca5eeac5bb05e4ae81f76e19a8bccd33f677f296a7e7a7f9c26bd60",
+      "sha256": "aefd27d26e4c3c6d8b2f809f327ef38506fe1738ddde2a35152ac7a565cf4257",
+      "source_sha256": "aefd27d26e4c3c6d8b2f809f327ef38506fe1738ddde2a35152ac7a565cf4257",
       "bytes": 14735,
       "mode": "0o644",
       "transformations": []

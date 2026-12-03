@@ -12,7 +12,7 @@ pub enum SqlDialect {
 #[derive(Debug)]
 struct Statement {
     bytes: Range<usize>,
-    code: bool,
+    first_code: Option<usize>,
     error: Option<&'static str>,
 }
 
@@ -48,7 +48,10 @@ pub fn statement_range(
     let cursor_byte =
         scalar_to_byte(text, cursor).ok_or_else(|| "Cursor SQL fora do documento".to_owned())?;
     let statements = scan(text, dialect);
-    let statements: Vec<_> = statements.iter().filter(|s| s.code).collect();
+    let statements: Vec<_> = statements
+        .iter()
+        .filter(|s| s.first_code.is_some())
+        .collect();
     let Some(first) = statements.first() else {
         return Err("Nenhuma instrução SQL sob o cursor".into());
     };
@@ -80,6 +83,14 @@ pub fn statement_range(
     Ok(start..start + text[selected.bytes.clone()].chars().count())
 }
 
+/// Unicode scalar offset of the first executable token in a SQL selection.
+pub fn first_code_offset(text: &str, dialect: SqlDialect) -> Option<usize> {
+    let byte = scan(text, dialect)
+        .into_iter()
+        .find_map(|statement| statement.first_code)?;
+    Some(text[..byte].chars().count())
+}
+
 fn scalar_to_byte(text: &str, scalar: usize) -> Option<usize> {
     if scalar == text.chars().count() {
         Some(text.len())
@@ -92,7 +103,7 @@ fn scalar_to_byte(text: &str, scalar: usize) -> Option<usize> {
 /// editor selections). Ambiguous quoting must never become a second command.
 pub fn single_statement(text: &str, dialect: SqlDialect) -> Result<(), String> {
     let statements = scan(text, dialect);
-    let mut code = statements.iter().filter(|s| s.code);
+    let mut code = statements.iter().filter(|s| s.first_code.is_some());
     let statement = code.next().ok_or("Nenhuma instrução SQL informada")?;
     if code.next().is_some() {
         return Err("Execute uma única instrução SQL por vez".into());
@@ -134,14 +145,14 @@ fn dollar_delimiter(bytes: &[u8], offset: usize) -> Option<&[u8]> {
 fn scan(text: &str, dialect: SqlDialect) -> Vec<Statement> {
     let bytes = text.as_bytes();
     let mut statements = Vec::new();
-    let (mut start, mut i, mut code, mut error) = (0, 0, false, None);
+    let (mut start, mut i, mut first_code, mut error) = (0, 0, None, None);
     while i < bytes.len() {
         let byte = bytes[i];
         if byte == b';' {
-            push_statement(&mut statements, text, start..i + 1, code, error);
+            push_statement(&mut statements, text, start..i + 1, first_code, error);
             i += 1;
             start = i;
-            code = false;
+            first_code = None;
             error = None;
         } else if byte.is_ascii_whitespace() {
             i += 1;
@@ -154,10 +165,11 @@ fn scan(text: &str, dialect: SqlDialect) -> Vec<Statement> {
                 i += 1;
             }
         } else if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let comment_start = i;
             if dialect == SqlDialect::Mysql
                 && (bytes.get(i + 2) == Some(&b'!') || bytes.get(i + 2..i + 4) == Some(b"M!"))
             {
-                code = true;
+                first_code.get_or_insert(i);
                 error = Some("Comentário executável MySQL exige seleção explícita");
             }
             let mut depth = 1;
@@ -174,14 +186,14 @@ fn scan(text: &str, dialect: SqlDialect) -> Vec<Statement> {
                 }
             }
             if depth > 0 {
-                code = true;
+                first_code.get_or_insert(comment_start);
                 error = Some("Comentário SQL não foi fechado");
             }
         } else if byte == b'$'
             && dialect == SqlDialect::Postgres
             && let Some(delimiter) = dollar_delimiter(bytes, i)
         {
-            code = true;
+            first_code.get_or_insert(i);
             let after = i + delimiter.len();
             if let Some(relative) = text[after..].find(std::str::from_utf8(delimiter).unwrap()) {
                 i = after + relative + delimiter.len();
@@ -193,7 +205,7 @@ fn scan(text: &str, dialect: SqlDialect) -> Vec<Statement> {
             || (byte == b'`' && dialect != SqlDialect::Postgres)
             || (byte == b'[' && dialect == SqlDialect::Sqlite)
         {
-            code = true;
+            first_code.get_or_insert(i);
             let quote = if byte == b'[' { b']' } else { byte };
             let escaped = dialect == SqlDialect::Postgres
                 && byte == b'\''
@@ -239,11 +251,11 @@ fn scan(text: &str, dialect: SqlDialect) -> Vec<Statement> {
                 error.get_or_insert("String ou identificador SQL não foi fechado");
             }
         } else {
-            code = true;
+            first_code.get_or_insert(i);
             i += 1;
         }
     }
-    push_statement(&mut statements, text, start..bytes.len(), code, error);
+    push_statement(&mut statements, text, start..bytes.len(), first_code, error);
     statements
 }
 
@@ -251,7 +263,7 @@ fn push_statement(
     statements: &mut Vec<Statement>,
     text: &str,
     bytes: Range<usize>,
-    code: bool,
+    first_code: Option<usize>,
     error: Option<&'static str>,
 ) {
     let raw = &text[bytes.clone()];
@@ -259,7 +271,7 @@ fn push_statement(
     let start = bytes.start + raw.len() - raw.trim_start().len();
     statements.push(Statement {
         bytes: start..start + trimmed.len(),
-        code,
+        first_code,
         error,
     });
 }
