@@ -1,3 +1,19 @@
+# Codisseu 0.1.0-alpha.9 — tempo de consultas e busca no painel Database
+
+Execute a seleção ou a instrução sob o cursor pela barra do editor ou com
+**Ctrl+Enter**. O tempo aparece depois da primeira linha lógica da consulta.
+Ao terminar com sucesso, a margem existente exibe um indicador verde e o
+editor mantém sua largura. A marca acompanha a aba de origem. Alterações no
+texto, falhas e cancelamentos encerram a contagem.
+
+As conexões exibem o andamento e a ação de cancelar junto ao nome afetado.
+Em **Explorer** ou **Files**, **Ctrl+F** pesquisa na seção em foco.
+
+Veja os contratos do [tempo da consulta](query-timing-contract.md) e do
+[Explorer e de Files](m4-database-explorer-polish-contract.md).
+
+## Histórico da alpha.8
+
 # Codisseu 0.1.0-alpha.8 — Explorer de banco e arquivos
 
 O Database Explorer organiza as conexões em schemas e grupos de objetos com

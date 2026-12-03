@@ -3,10 +3,6 @@ use super::*;
 use components::TreeObjectRow;
 use remote::{CatalogPlacement, CatalogRequest};
 
-fn filter_id(source: &str, key: &CatalogKey) -> egui::Id {
-    egui::Id::unique(("codisseu.catalog_filter", source, key))
-}
-
 fn expansion(ui: &mut egui::Ui, row: &egui::Response, open: bool) -> bool {
     if row.clicked() {
         row.request_focus();
@@ -23,22 +19,54 @@ fn expansion(ui: &mut egui::Ui, row: &egui::Response, open: bool) -> bool {
 }
 
 impl CodisseuApp {
-    pub(crate) fn catalog_filter_focused(&self, ctx: &egui::Context) -> bool {
-        let Some(source) = &self.service.remote_db.active else {
-            return false;
-        };
-        ctx.memory(|memory| {
-            self.database_ui
-                .catalog_filters
-                .keys()
-                .any(|key| memory.has_focus(filter_id(&source.id, key)))
-        })
+    pub(super) fn explorer_has_match(&self, source: &ConnectionConfig, needle: &str) -> bool {
+        let remote = &self.service.remote_db;
+        remote
+            .namespaces
+            .iter()
+            .any(|name| name_matches(name, needle))
+            || remote.explorer_catalog.iter().any(|((_, group), page)| {
+                name_matches(group.label(), needle)
+                    || page
+                        .objects
+                        .iter()
+                        .any(|object| name_matches(&object.name, needle))
+            })
+            || (source.engine == Engine::Mongo
+                && (name_matches(&source.database, needle)
+                    || (!remote.objects.is_empty()
+                        && (name_matches("Collections", needle) || name_matches("Views", needle)))
+                    || remote
+                        .objects
+                        .iter()
+                        .any(|object| name_matches(&object.name, needle))))
     }
 
     pub(super) fn sql_catalog_tree(&mut self, ui: &mut egui::Ui, source: &ConnectionConfig) {
+        let needle = self
+            .database_ui
+            .search
+            .query(&SearchTarget::Explorer)
+            .map(str::to_owned);
+        let needle = needle.as_deref();
+        let source_matches = needle.is_some_and(|needle| name_matches(&source.name, needle));
         let groups = CatalogGroup::for_engine(source.engine);
         for namespace in self.service.remote_db.namespaces.clone() {
-            let open = self.database_ui.expanded_namespaces.contains(&namespace);
+            let namespace_matches =
+                source_matches || needle.is_some_and(|needle| name_matches(&namespace, needle));
+            if let Some(needle) = needle
+                && !namespace_matches
+                && !self.catalog_placement_matches(&namespace, CatalogPlacement::Namespace, needle)
+            {
+                continue;
+            }
+            let forced = needle.is_some()
+                || self
+                    .database_ui
+                    .search
+                    .active_group()
+                    .is_some_and(|key| key.0 == namespace);
+            let open = forced || self.database_ui.expanded_namespaces.contains(&namespace);
             let row = self.explorer_row(
                 ui,
                 egui::Id::unique(("db.namespace", &source.id, &namespace)),
@@ -52,15 +80,28 @@ impl CodisseuApp {
                     icon: Icon::Schema,
                 },
             );
-            if expansion(ui, &row, open) {
-                self.database_ui
-                    .expanded_namespaces
-                    .insert(namespace.clone());
+            self.database_ui
+                .search
+                .observe_focus(&row, SearchTarget::Explorer);
+            let visible = forced || expansion(ui, &row, open);
+            if visible {
+                if !forced {
+                    self.database_ui
+                        .expanded_namespaces
+                        .insert(namespace.clone());
+                }
                 for &group in groups
                     .iter()
                     .filter(|g| g.placement() == CatalogPlacement::Namespace)
                 {
-                    self.explorer_group(ui, &source.id, &namespace, group);
+                    self.explorer_group(
+                        ui,
+                        &source.id,
+                        &namespace,
+                        group,
+                        needle,
+                        namespace_matches,
+                    );
                 }
             } else {
                 self.database_ui.expanded_namespaces.remove(&namespace);
@@ -77,7 +118,23 @@ impl CodisseuApp {
             if !groups.iter().any(|group| group.placement() == placement) {
                 continue;
             }
-            let open = if placement == CatalogPlacement::ServerObjects {
+            let section_matches =
+                source_matches || needle.is_some_and(|needle| name_matches(label, needle));
+            if let Some(needle) = needle
+                && !section_matches
+                && !self.catalog_placement_matches("", placement, needle)
+            {
+                continue;
+            }
+            let forced = needle.is_some()
+                || self
+                    .database_ui
+                    .search
+                    .active_group()
+                    .is_some_and(|key| key.1.placement() == placement);
+            let open = if forced {
+                true
+            } else if placement == CatalogPlacement::ServerObjects {
                 self.database_ui.server_objects_open
             } else {
                 self.database_ui.virtual_views_open
@@ -95,24 +152,59 @@ impl CodisseuApp {
                     icon,
                 },
             );
-            let open = expansion(ui, &row, open);
-            if placement == CatalogPlacement::ServerObjects {
-                self.database_ui.server_objects_open = open;
-            } else {
-                self.database_ui.virtual_views_open = open;
+            self.database_ui
+                .search
+                .observe_focus(&row, SearchTarget::Explorer);
+            let open = forced || expansion(ui, &row, open);
+            if !forced {
+                if placement == CatalogPlacement::ServerObjects {
+                    self.database_ui.server_objects_open = open;
+                } else {
+                    self.database_ui.virtual_views_open = open;
+                }
             }
             if open {
                 for &group in groups.iter().filter(|group| group.placement() == placement) {
-                    self.explorer_group(ui, &source.id, "", group);
+                    self.explorer_group(ui, &source.id, "", group, needle, section_matches);
                 }
             }
         }
     }
 
+    fn catalog_placement_matches(
+        &self,
+        namespace: &str,
+        placement: CatalogPlacement,
+        needle: &str,
+    ) -> bool {
+        self.service
+            .remote_db
+            .explorer_catalog
+            .iter()
+            .any(|((owner, group), page)| {
+                owner == namespace
+                    && group.placement() == placement
+                    && (name_matches(group.label(), needle)
+                        || page
+                            .objects
+                            .iter()
+                            .any(|object| name_matches(&object.name, needle)))
+            })
+    }
+
     pub(super) fn mongo_catalog_tree(&mut self, ui: &mut egui::Ui, source: &ConnectionConfig) {
         let namespace = source.database.as_str();
+        let needle = self
+            .database_ui
+            .search
+            .query(&SearchTarget::Explorer)
+            .map(str::to_owned);
+        let needle = needle.as_deref();
+        let namespace_matches = needle.is_some_and(|needle| {
+            name_matches(&source.name, needle) || name_matches(namespace, needle)
+        });
         let id = egui::Id::unique(("db.mongo", &source.id, namespace));
-        let open = self.database_ui.expanded_namespaces.contains(namespace);
+        let open = needle.is_some() || self.database_ui.expanded_namespaces.contains(namespace);
         let row = self.explorer_row(
             ui,
             id,
@@ -126,15 +218,20 @@ impl CodisseuApp {
                 icon: Icon::Schema,
             },
         );
-        if !expansion(ui, &row, open) {
+        self.database_ui
+            .search
+            .observe_focus(&row, SearchTarget::Explorer);
+        if needle.is_none() && !expansion(ui, &row, open) {
             if open {
                 self.database_ui.expanded_namespaces.remove(namespace);
             }
             return;
         }
-        self.database_ui
-            .expanded_namespaces
-            .insert(namespace.to_owned());
+        if needle.is_none() {
+            self.database_ui
+                .expanded_namespaces
+                .insert(namespace.to_owned());
+        }
         let objects = self.service.remote_db.objects.clone();
         if objects.is_empty() {
             ui.indent(id.with("load"), |ui| {
@@ -154,13 +251,19 @@ impl CodisseuApp {
             ("Collections", false, CatalogGroup::Tables),
             ("Views", true, CatalogGroup::Views),
         ] {
-            let matches = |object: &&remote::DbObject| (object.kind == "view") == view;
+            let group_matches =
+                namespace_matches || needle.is_some_and(|needle| name_matches(label, needle));
+            let matches = |object: &&remote::DbObject| {
+                (object.kind == "view") == view
+                    && (group_matches
+                        || needle.is_none_or(|needle| name_matches(&object.name, needle)))
+            };
             let count = objects.iter().filter(matches).count();
             if count == 0 {
                 continue;
             }
             let key = (namespace.to_owned(), group);
-            let open = self.database_ui.expanded_groups.contains(&key);
+            let open = needle.is_some() || self.database_ui.expanded_groups.contains(&key);
             let group_id = id.with(label);
             let row = self.explorer_row(
                 ui,
@@ -175,13 +278,18 @@ impl CodisseuApp {
                     icon: Icon::Folder,
                 },
             );
-            if !expansion(ui, &row, open) {
+            self.database_ui
+                .search
+                .observe_focus(&row, SearchTarget::Explorer);
+            if needle.is_none() && !expansion(ui, &row, open) {
                 if open {
                     self.database_ui.expanded_groups.remove(&key);
                 }
                 continue;
             }
-            self.database_ui.expanded_groups.insert(key);
+            if needle.is_none() {
+                self.database_ui.expanded_groups.insert(key);
+            }
             for object in objects.iter().filter(matches) {
                 let item = group_id.with(&object.name);
                 let row = self.explorer_row(
@@ -201,6 +309,9 @@ impl CodisseuApp {
                         icon: if view { Icon::View } else { Icon::Table },
                     },
                 );
+                self.database_ui
+                    .search
+                    .observe_focus(&row, SearchTarget::Explorer);
                 if row.clicked() {
                     row.request_focus();
                     self.database_ui.selected_catalog_row = Some(item);
@@ -248,15 +359,33 @@ impl CodisseuApp {
         source: &str,
         namespace: &str,
         group: CatalogGroup,
+        needle: Option<&str>,
+        parent_matches: bool,
     ) {
         let key = (namespace.to_owned(), group);
-        let open = self.database_ui.expanded_groups.contains(&key);
+        let target = SearchTarget::Group(key.clone());
         let label = group.label();
-        let detail = self
-            .service
-            .remote_db
-            .explorer_catalog
-            .get(&key)
+        let page = self
+            .database_ui
+            .search
+            .preserving_page(&key)
+            .cloned()
+            .unwrap_or_else(|| self.service.remote_db.explorer_catalog.get(&key).cloned());
+        let matches = parent_matches || needle.is_some_and(|needle| name_matches(label, needle));
+        if let Some(needle) = needle
+            && !matches
+            && !page.as_ref().is_some_and(|page| {
+                page.objects
+                    .iter()
+                    .any(|object| name_matches(&object.name, needle))
+            })
+        {
+            return;
+        }
+        let forced_open = needle.is_some() || self.database_ui.search.showing(&target);
+        let open = forced_open || self.database_ui.expanded_groups.contains(&key);
+        let detail = page
+            .as_ref()
             .map(|page| {
                 let suffix = if page.next.is_some() { "+" } else { "" };
                 format!("{}{}", page.objects.len(), suffix)
@@ -281,69 +410,41 @@ impl CodisseuApp {
                 icon: Icon::Folder,
             },
         );
-        if !expansion(ui, &row, open) {
+        self.database_ui.search.observe_focus(&row, target.clone());
+        if !forced_open && !expansion(ui, &row, open) {
+            self.database_ui
+                .search
+                .observe_group(row.rect.intersect(ui.clip_rect()), key.clone());
             if open {
                 self.database_ui.expanded_groups.remove(&key);
                 self.database_ui.requested_groups.remove(&key);
             }
             return;
         }
-        self.database_ui.expanded_groups.insert(key.clone());
-        let page = self.service.remote_db.explorer_catalog.get(&key).cloned();
-        let mut filter = self
-            .database_ui
-            .catalog_filters
-            .get(&key)
-            .cloned()
-            .or_else(|| page.as_ref().map(|page| page.request.prefix.clone()))
-            .unwrap_or_default();
+        if !forced_open {
+            self.database_ui.expanded_groups.insert(key.clone());
+        }
         let busy = self.service.remote_db.is_busy();
-        let mut request = None;
-        ui.push_id(id, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(44.);
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut filter)
-                        .id(filter_id(source, &key))
-                        .char_limit(256)
-                        .hint_text("Filtrar por nome…")
-                        .margin(egui::vec2(6., 4.))
-                        .desired_width((ui.available_width() - 38.).max(40.)),
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::accesskit::Role::TextInput,
-                        true,
-                        format!("Filtrar {description}"),
-                    )
-                });
-                let enter = (response.has_focus() || response.lost_focus())
-                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
-                if db_icon(
-                    ui,
-                    Icon::Search,
-                    &format!("Aplicar filtro · {description}"),
-                    !busy,
-                )
-                .clicked()
-                    || (enter && !busy)
-                {
-                    request = Some(CatalogRequest {
-                        namespace: namespace.to_owned(),
-                        prefix: filter.clone(),
-                        ..Default::default()
-                    });
-                }
-            });
+        let applied = self.database_ui.search.field(
+            ui,
+            &target,
+            &format!("Filtrar {description}"),
+            44.,
+            true,
+            busy,
+        );
+        let previous = applied.is_some().then(|| page.clone());
+        let mut request = applied.map(|prefix| CatalogRequest {
+            namespace: namespace.to_owned(),
+            prefix,
+            ..Default::default()
         });
-        self.database_ui
-            .catalog_filters
-            .insert(key.clone(), filter.clone());
         if let Some(page) = page {
-            if page.previous.is_some()
-                || page.next.is_some()
-                || page.request.after.is_some()
-                || page.request.before.is_some()
+            if needle.is_none()
+                && (page.previous.is_some()
+                    || page.next.is_some()
+                    || page.request.after.is_some()
+                    || page.request.before.is_some())
             {
                 ui.push_id(id.with("pages"), |ui| {
                     ui.horizontal(|ui| {
@@ -386,12 +487,14 @@ impl CodisseuApp {
                     })
                 });
             }
-            if page.objects.is_empty() {
+            if page.objects.is_empty() && needle.is_none() {
                 ui.indent(id.with("empty"), |ui| {
                     ui.weak("Nenhum objeto encontrado");
                 });
             }
-            for object in page.objects {
+            for object in page.objects.into_iter().filter(|object| {
+                matches || needle.is_none_or(|needle| name_matches(&object.name, needle))
+            }) {
                 if group.opens_relation() {
                     self.explorer_relation(ui, id, object, group);
                 } else {
@@ -411,16 +514,20 @@ impl CodisseuApp {
                             },
                         )
                         .on_hover_text(object.kind);
+                    self.database_ui
+                        .search
+                        .observe_focus(&response, target.clone());
                     if response.clicked() {
                         self.database_ui.selected_catalog_row = Some(item_id);
                         response.request_focus();
                     }
                 }
             }
+        } else if needle.is_some() {
+            // Local search uses snapshots already obtained from the backend.
         } else if !busy && !self.database_ui.requested_groups.contains(&key) {
             request.get_or_insert_with(|| CatalogRequest {
                 namespace: namespace.to_owned(),
-                prefix: filter.clone(),
                 ..Default::default()
             });
         } else {
@@ -430,17 +537,30 @@ impl CodisseuApp {
                 } else if ui.button("Tentar carregar novamente").clicked() {
                     request = Some(CatalogRequest {
                         namespace: namespace.to_owned(),
-                        prefix: filter,
                         ..Default::default()
                     });
                 }
             });
         }
+        let group_rect = egui::Rect::from_min_max(
+            row.rect.min,
+            egui::pos2(row.rect.right(), ui.next_widget_position().y),
+        );
+        self.database_ui
+            .search
+            .observe_group(group_rect.intersect(ui.clip_rect()), key.clone());
         if let Some(request) = request
             && !self.service.remote_db.is_busy()
         {
-            self.database_ui.requested_groups.insert(key);
-            self.remote_send(RemoteCommand::ExplorerCatalog { group, request });
+            match self.dispatch_remote(RemoteCommand::ExplorerCatalog { group, request }) {
+                Ok(()) => {
+                    if let Some(page) = previous {
+                        self.database_ui.search.remember_group_page(&key, page);
+                    }
+                    self.database_ui.requested_groups.insert(key);
+                }
+                Err(error) => self.service.remote_db.error = Some(error),
+            }
         }
     }
 
@@ -475,6 +595,10 @@ impl CodisseuApp {
                     Icon::Table
                 },
             },
+        );
+        self.database_ui.search.observe_focus(
+            &response,
+            SearchTarget::Group((table.namespace.clone(), group)),
         );
         if response.clicked() {
             response.request_focus();

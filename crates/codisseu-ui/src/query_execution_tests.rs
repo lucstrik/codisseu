@@ -68,6 +68,21 @@ fn capture(h: &mut Harness<'_, CodisseuApp>, name: &str) {
             .unwrap();
     }
 }
+fn assert_timing(h: &Harness<'_, CodisseuApp>, line: usize) {
+    let doc = h.state().service.active_document().unwrap();
+    let (actual_line, label, completed) = h
+        .state()
+        .query_timing_marker(doc.id, doc.version, &h.ctx)
+        .unwrap();
+    assert_eq!(actual_line, line);
+    assert!(completed);
+    assert!(label.ends_with(" ms") || label.ends_with(" s"), "{label}");
+    assert!(
+        h.query_by_label(&format!("Tempo da consulta na linha {}: {label}", line + 1))
+            .is_some()
+    );
+}
+
 #[test]
 fn sqlite_play_and_keyboard_use_the_caret_block_without_source_edits() {
     for scale in [1., 1.25] {
@@ -94,6 +109,7 @@ fn sqlite_play_and_keyboard_use_the_caret_block_without_source_edits() {
             h.state().service.db.result.as_ref().unwrap().rows,
             vec![vec![rusqlite::types::Value::Integer(22)]]
         );
+        assert_timing(&h, 2);
         place(&mut h, "first");
         h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
         settle(&mut h);
@@ -103,7 +119,15 @@ fn sqlite_play_and_keyboard_use_the_caret_block_without_source_edits() {
         );
         assert_eq!(h.state().service.active_document().unwrap().text(), source);
         assert_eq!(fs::read_to_string(path).unwrap(), source);
+        assert_timing(&h, 0);
         capture(&mut h, &format!("sqlite-play-{scale}"));
+        set_query(&mut h, &format!("{source} "));
+        let doc = h.state().service.active_document().unwrap();
+        assert!(
+            h.state()
+                .query_timing_marker(doc.id, doc.version, &h.ctx)
+                .is_none()
+        );
         // Root context action uses the actual SQLite worker.
         let name = "own.sqlite";
         h.get_by_label(name).click_secondary();
@@ -119,6 +143,145 @@ fn sqlite_play_and_keyboard_use_the_caret_block_without_source_edits() {
         assert!(!h.state().service.db.connected);
     }
 }
+
+#[test]
+fn sqlite_query_timing_ignores_stale_completions_and_cancelled_queries() {
+    let (dir, mut h) = harness(1.);
+    let slow = "-- ação\r\nWITH RECURSIVE numbers(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM numbers WHERE x<100000000) SELECT sum(x) FROM numbers;";
+    let path = dir.path().join("slow.sql");
+    fs::write(&path, slow).unwrap();
+    let db = dir.path().join("own.sqlite");
+    rusqlite::Connection::open(&db).unwrap();
+    let service = &mut h.state_mut().service;
+    service.dispatch(Command::OpenFile(path)).unwrap();
+    service
+        .dispatch(Command::Database(DbCommand::Connect(db)))
+        .unwrap();
+    settle(&mut h);
+    h.state_mut().execute_sql();
+    let doc = h.state().service.active_document().unwrap();
+    let (line, label, completed) = h
+        .state()
+        .query_timing_marker(doc.id, doc.version, &h.ctx)
+        .unwrap();
+    assert_eq!(line, 1);
+    assert!(!completed);
+    assert!(label.ends_with(" s…"));
+
+    let (id, version) = (doc.id, doc.version);
+    h.state_mut()
+        .service
+        .dispatch(Command::Edit {
+            id,
+            expected_version: version,
+            text: "SELECT 42;".into(),
+        })
+        .unwrap();
+    let doc = h.state().service.active_document().unwrap();
+    assert!(
+        h.state()
+            .query_timing_marker(doc.id, doc.version, &h.ctx)
+            .is_none()
+    );
+    h.state_mut()
+        .service
+        .dispatch(Command::Database(DbCommand::Cancel))
+        .unwrap();
+    settle(&mut h);
+    h.state_mut().execute_sql();
+    settle(&mut h);
+    assert_timing(&h, 0);
+
+    // An edit after dispatch can make even a successful answer obsolete.
+    h.state_mut().execute_sql();
+    set_query(&mut h, "SELECT 43;");
+    assert!(h.state().service.db.result.is_some());
+    let doc = h.state().service.active_document().unwrap();
+    assert!(
+        h.state()
+            .query_timing_marker(doc.id, doc.version, &h.ctx)
+            .is_none()
+    );
+
+    set_query(&mut h, slow);
+    h.state_mut().execute_sql();
+    h.state_mut()
+        .service
+        .dispatch(Command::Database(DbCommand::Cancel))
+        .unwrap();
+    settle(&mut h);
+    let doc = h.state().service.active_document().unwrap();
+    assert!(
+        h.state()
+            .query_timing_marker(doc.id, doc.version, &h.ctx)
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "requires own loopback Redis fixture, CODISSEU_TEST_REDIS_PORT"]
+fn redis_console_query_timing_uses_first_command_line() {
+    let (_dir, mut h) = harness(1.);
+    let config = ConnectionConfig {
+        id: "timing-redis".into(),
+        name: "Redis timing fixture".into(),
+        engine: Engine::Redis,
+        host: "127.0.0.1".into(),
+        port: std::env::var("CODISSEU_TEST_REDIS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap(),
+        database: "0".into(),
+        tls: false,
+        save_credentials: false,
+        ..Default::default()
+    };
+    h.state_mut()
+        .service
+        .dispatch(Command::RemoteDatabase(RemoteCommand::Save(config.clone())))
+        .unwrap();
+    settle(&mut h);
+    h.state_mut()
+        .service
+        .dispatch(Command::RemoteDatabase(RemoteCommand::Connect {
+            config: config.clone(),
+            password: String::new(),
+            test: false,
+        }))
+        .unwrap();
+    settle(&mut h);
+    assert!(h.state().service.remote_db.active.is_some());
+    h.state_mut()
+        .service
+        .dispatch(Command::RemoteDatabase(RemoteCommand::CreateConsoleFor(
+            config.id,
+        )))
+        .unwrap();
+    settle(&mut h);
+    set_query(&mut h, "\r\n\r\nGET codisseu:timing\r\n");
+    place(&mut h, "codisseu:timing");
+    h.get_by_label("Executar consulta sob o cursor").click();
+    settle(&mut h);
+    assert!(
+        h.state().service.remote_db.error.is_none(),
+        "{:?}",
+        h.state().service.remote_db.error
+    );
+    assert!(
+        h.state()
+            .service
+            .remote_db
+            .result
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .flatten()
+            .any(|cell| *cell == Cell::Text("safe".into()))
+    );
+    assert_timing(&h, 2);
+    capture(&mut h, "redis-timing");
+}
 #[test]
 fn disconnect_menu_is_scoped_and_available_for_every_remote_engine() {
     for engine in Engine::ALL {
@@ -127,6 +290,7 @@ fn disconnect_menu_is_scoped_and_available_for_every_remote_engine() {
             id: "active".into(),
             name: format!("Active {}", engine.label()),
             engine,
+            database: "test_catalog".into(),
             save_credentials: false,
             ..Default::default()
         };
@@ -255,7 +419,6 @@ fn mysql_and_mongo_real_ctrl_enter_play_and_context_disconnect() {
                 .unwrap();
             settle(&mut h);
             let path = h.state().service.active_document().unwrap().path.clone();
-            let disk = fs::read(&path).unwrap();
             let (first, second) = if mongo {
                 (
                     "{\r\n \"collection\":\"users\",\r\n \"filter\":{\"_id\":1}\r\n}",
@@ -279,7 +442,13 @@ fn mysql_and_mongo_real_ctrl_enter_play_and_context_disconnect() {
                     text: source.clone(),
                 })
                 .unwrap();
+            h.state_mut()
+                .service
+                .dispatch(Command::Save { id })
+                .unwrap();
             settle(&mut h);
+            let disk = fs::read(&path).unwrap();
+            assert_eq!(disk, source.as_bytes());
             place(&mut h, if mongo { "\"_id\":2" } else { "22 AS" });
             h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
             settle(&mut h);
@@ -301,6 +470,7 @@ fn mysql_and_mongo_real_ctrl_enter_play_and_context_disconnect() {
             } else {
                 assert_eq!(result.rows[0][0], Cell::Number("22".into()));
             }
+            assert_timing(&h, if mongo { 6 } else { 4 });
             assert_eq!(h.state().service.active_document().unwrap().text(), source);
             assert_eq!(fs::read(&path).unwrap(), disk);
             capture(&mut h, &format!("{}-keyboard-{scale}", engine.label()));
@@ -324,6 +494,7 @@ fn mysql_and_mongo_real_ctrl_enter_play_and_context_disconnect() {
             } else {
                 assert_eq!(result.rows[0][0], Cell::Number("11".into()));
             }
+            assert_timing(&h, 1);
             // The existing main Play uses the same query target too (formerly SQLite-only).
             place(&mut h, if mongo { "\"_id\":2" } else { "22 AS" });
             h.get_by_label(if mongo {
@@ -470,11 +641,18 @@ fn mongo_shell_aggregate_real_keyboard_play_errors_and_limits() {
             .unwrap();
         settle(&mut h);
         let path = h.state().service.active_document().unwrap().path.clone();
-        let disk = fs::read(&path).unwrap();
         let aggregate = include_str!("../../../fixtures/databases/mongo/aggregate-cte.js");
         let second = "db.getCollection('users').find({_id:2});";
         let source = format!("// ação 😀\r\n{aggregate}\r\n{second}");
         set_query(&mut h, &source);
+        let id = h.state().service.active_document().unwrap().id;
+        h.state_mut()
+            .service
+            .dispatch(Command::Save { id })
+            .unwrap();
+        settle(&mut h);
+        let disk = fs::read(&path).unwrap();
+        assert_eq!(disk, source.as_bytes());
         place(&mut h, "quantidadeDocumentos: { $sum");
         h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
         settle(&mut h);

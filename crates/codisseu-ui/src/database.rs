@@ -1,5 +1,7 @@
 //! Datasources and result editing over the shared application database worker.
 use super::*;
+use crate::database_search::{CatalogKey, DatabaseSearch, SearchTarget, name_matches};
+use crate::query_execution::{QueryBackend, QueryTimings, SelectedQuery};
 use codisseu_core::remote::{
     self, CatalogGroup, Cell, CellEdit, ConnectionConfig, EditBatch, Engine, MongoAuthentication,
     MongoReadPreference, RemoteCommand, TableRef,
@@ -8,8 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "database_catalog.rs"]
 mod catalog;
-
-type CatalogKey = (String, CatalogGroup);
 
 #[derive(Default)]
 pub(super) struct DatabaseUi {
@@ -36,6 +36,7 @@ pub(super) struct DatabaseUi {
     pub(super) remote_page_starts: Vec<u64>,
     pub(super) sqlite_page_starts: Vec<u64>,
     pub(super) pending_result_source: Option<Option<PathBuf>>,
+    pub(super) query_timings: QueryTimings,
     sqlite_revision: Option<u64>,
     config: ConnectionConfig,
     password: String,
@@ -63,7 +64,7 @@ pub(super) struct DatabaseUi {
     pub(super) selected: Option<(usize, usize)>,
     selected_source: Option<String>,
     expanded_namespaces: BTreeSet<String>,
-    catalog_filters: BTreeMap<CatalogKey, String>,
+    pub(super) search: DatabaseSearch,
     requested_groups: BTreeSet<CatalogKey>,
     expanded_groups: BTreeSet<CatalogKey>,
     collapsed_source: bool,
@@ -232,7 +233,7 @@ impl CodisseuApp {
             if self.service.remote_db.active.is_some() {
                 self.database_ui.sqlite = false;
             }
-            self.database_ui.catalog_filters.clear();
+            self.database_ui.search.reset_catalog_search();
             self.database_ui.table = None;
             self.database_ui.page_offset = 0;
             self.database_ui.widths.clear();
@@ -242,6 +243,14 @@ impl CodisseuApp {
                 self.database_ui.edit = None;
             }
         }
+        let remote_elapsed = self.service.remote_db.result.as_ref().and_then(|result| {
+            (self.database_ui.revision != self.service.remote_db.revision
+                && self.database_ui.pending_sql.is_some())
+            .then_some(result.elapsed_ms)
+        });
+        self.database_ui
+            .query_timings
+            .sync(&self.service, remote_elapsed);
         // Catalog lifetime belongs to the session, independently of panel visibility.
         // A loaded snapshot can also have come from SQL completion while hidden.
         if !self.service.remote_db.namespaces_loaded
@@ -441,6 +450,7 @@ impl CodisseuApp {
             .as_ref()
             .is_some_and(|c| c.engine.is_sql());
         self.service.remote_db.clear_catalog();
+        self.database_ui.search.invalidate_catalog_pages();
         self.database_ui.requested_groups.clear();
         self.database_ui.requested_tables.clear();
         self.database_ui.namespaces_requested = sql;
@@ -499,8 +509,9 @@ impl CodisseuApp {
     }
     pub(super) fn remote_database_panel(&mut self, ui: &mut egui::Ui) {
         let busy = self.service.remote_db.is_busy();
+        let datasource_progress = self.service.remote_db.datasource_progress();
         let connected = self.service.remote_db.active.is_some();
-        header(ui, self.tokens.tool_header_height, |ui| {
+        let explorer_header = header(ui, self.tokens.tool_header_height, |ui| {
             ui.add_space(12.);
             ui.label(RichText::new("Database Explorer").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -524,12 +535,31 @@ impl CodisseuApp {
                 }
             });
         });
+        self.database_ui
+            .search
+            .begin_panel(ui.clip_rect(), explorer_header.response.rect.bottom());
+        self.database_ui
+            .search
+            .restore_pages(&mut self.service.remote_db);
         let profiles = self.service.remote_db.profiles.clone();
         egui::ScrollArea::both()
             .id_salt("database.explorer.scroll")
             .auto_shrink([false, false])
             .codisseu()
             .show(ui, |ui| {
+                self.database_ui.search.field(
+                    ui,
+                    &SearchTarget::Explorer,
+                    "Buscar no Database Explorer",
+                    12.,
+                    false,
+                    busy,
+                );
+                let search = self
+                    .database_ui
+                    .search
+                    .query(&SearchTarget::Explorer)
+                    .map(str::to_owned);
                 for profile in profiles {
                     let active = self
                         .service
@@ -537,6 +567,16 @@ impl CodisseuApp {
                         .active
                         .as_ref()
                         .is_some_and(|c| c.id == profile.id);
+                    let progress = datasource_progress
+                        .as_ref()
+                        .filter(|progress| progress.datasource_id == profile.id);
+                    if progress.is_none()
+                        && let Some(needle) = &search
+                        && !name_matches(&profile.name, needle)
+                        && !(active && self.explorer_has_match(&profile, needle))
+                    {
+                        continue;
+                    }
                     let selected = self.database_ui.selected_source.as_ref() == Some(&profile.id);
                     let open = active && !self.database_ui.collapsed_source;
                     let description = format!(
@@ -545,12 +585,12 @@ impl CodisseuApp {
                         profile.host,
                         profile.port
                     );
-                    let response = components::database_query_row(
+                    let (response, stop_clicked) = components::database_source_row(
                         ui,
                         egui::Id::unique(("database.source", &profile.id)),
                         components::TreeObjectRow {
                             name: &profile.name,
-                            detail: if active {
+                            detail: if active && progress.is_none() {
                                 if self.service.remote_db.suspended {
                                     "Em espera"
                                 } else {
@@ -565,10 +605,17 @@ impl CodisseuApp {
                             selected: selected || active,
                             icon: Icon::Database,
                         },
-                        Some(profile.engine),
+                        profile.engine,
                         &self.tokens,
-                    )
-                    .on_hover_text(description);
+                        progress,
+                    );
+                    let response = response.on_hover_text(description);
+                    self.database_ui
+                        .search
+                        .observe_focus(&response, SearchTarget::Explorer);
+                    if stop_clicked {
+                        self.remote_send(RemoteCommand::Cancel);
+                    }
                     let clicked_arrow = response.clicked()
                         && response
                             .interact_pointer_pos()
@@ -664,7 +711,11 @@ impl CodisseuApp {
                             }
                         });
                     }
-                    if active && !self.database_ui.collapsed_source {
+                    if active
+                        && (!self.database_ui.collapsed_source
+                            || search.is_some()
+                            || self.database_ui.search.active_group().is_some())
+                    {
                         ui.horizontal(|ui| {
                             ui.add_space(22.);
                             ui.spacing_mut().item_spacing.x = 0.;
@@ -687,7 +738,10 @@ impl CodisseuApp {
                         });
                     }
                 }
-                if self.service.remote_db.profiles.is_empty() && !self.database_ui.sqlite {
+                if self.service.remote_db.profiles.is_empty()
+                    && !self.database_ui.sqlite
+                    && search.is_none()
+                {
                     self.database_empty_state(ui);
                 }
                 self.sqlite_database_panel(ui);
@@ -715,17 +769,12 @@ impl CodisseuApp {
                         "Transação aberta · Commit / Rollback",
                     );
                 }
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.spinner().on_hover_text("Carregando banco de dados");
-                        if db_icon(ui, Icon::Stop, "Cancelar operação", true).clicked() {
-                            self.remote_send(RemoteCommand::Cancel);
-                        }
-                    });
-                }
                 ui.add_space(10.);
                 ui.separator();
                 ui.add_space(4.);
+                self.database_ui
+                    .search
+                    .observe_files(ui.next_widget_position().y);
                 self.database_files(ui);
             });
     }
@@ -1097,8 +1146,8 @@ impl CodisseuApp {
                 self.tool_tab = ToolTab::Results;
                 return;
             }
-            let sql = match self.selected_execution_sql() {
-                Ok(sql) => sql,
+            let SelectedQuery { sql, origin, .. } = match self.selected_query() {
+                Ok(query) => query,
                 Err(error) => {
                     self.service.remote_db.error = Some(error);
                     self.database_ui.remote_results = true;
@@ -1121,6 +1170,9 @@ impl CodisseuApp {
             self.database_ui.output = false;
             match self.service.dispatch(Command::RemoteDatabase(command)) {
                 Ok(()) => {
+                    self.database_ui
+                        .query_timings
+                        .start(origin, QueryBackend::Remote);
                     self.database_ui.table = None;
                     self.database_ui.page_offset = 0;
                     self.database_ui.pending_result_source = Some(Some(path));
@@ -2185,10 +2237,9 @@ mod project_scope_tests {
         app.database_ui.result_source = Some(query.clone());
         app.database_ui.sqlite_result_sql = Some("SELECT 'shipping SQLite'".into());
         app.database_ui.sqlite_result_source = Some(query.clone());
-        app.database_ui.catalog_filters.insert(
-            ("shipping".into(), CatalogGroup::Tables),
-            "private filter".into(),
-        );
+        app.database_ui
+            .search
+            .open(&egui::Context::default(), SearchTarget::Explorer);
         app.database_ui
             .expanded_namespaces
             .insert("shipping".into());
@@ -2208,7 +2259,7 @@ mod project_scope_tests {
         assert!(app.database_ui.result_source.is_none());
         assert!(app.database_ui.sqlite_result_sql.is_none());
         assert!(app.database_ui.sqlite_result_source.is_none());
-        assert!(app.database_ui.catalog_filters.is_empty());
+        assert!(!app.database_ui.search.showing(&SearchTarget::Explorer));
         assert!(app.database_ui.expanded_namespaces.is_empty());
         assert!(app.database_input.is_empty());
         assert!(!app.query_library_modal_open());

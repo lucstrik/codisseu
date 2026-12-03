@@ -1,4 +1,4 @@
-use codisseu_db::sql_text::{SqlDialect::*, execution_range, statement_range};
+use codisseu_db::sql_text::{SqlDialect::*, execution_range, first_code_offset, statement_range};
 
 #[test]
 fn native_payload_is_one_unambiguous_statement_even_with_explicit_selection() {
@@ -36,6 +36,21 @@ fn at(text: &str, marker: &str) -> usize {
 fn target(text: &str, marker: &str, dialect: codisseu_db::sql_text::SqlDialect) -> String {
     let range = statement_range(text, at(text, marker), dialect).unwrap();
     text.chars().skip(range.start).take(range.len()).collect()
+}
+
+#[test]
+fn timing_anchor_skips_leading_comments_using_the_active_dialect() {
+    for (dialect, source) in [
+        (Sqlite, "-- comentário 🦀\r\nSELECT 1;"),
+        (Mysql, "# comentário 🦀\r\nSELECT 1;"),
+        (Postgres, "/* 🦀 /* nested */ outer */\nSELECT 1;"),
+    ] {
+        assert_eq!(
+            first_code_offset(source, dialect),
+            Some(at(source, "SELECT"))
+        );
+    }
+    assert_eq!(first_code_offset(" -- just a comment\n", Sqlite), None);
 }
 
 #[test]

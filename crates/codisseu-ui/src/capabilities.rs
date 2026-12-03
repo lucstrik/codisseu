@@ -1,6 +1,11 @@
 use super::*;
 use crate::components::{Icon, header, icon_button};
-use codisseu_core::{DbCommand, ProviderState};
+use crate::query_execution::{QueryBackend, QueryOrigin, SelectedQuery};
+use codisseu_core::{
+    DbCommand, ProviderState,
+    remote::Engine,
+    sql_text::{self, SqlDialect},
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ToolTab {
@@ -90,7 +95,7 @@ fn sql_widths<'a>(
 impl CodisseuApp {
     /// One target for toolbar execution and Ctrl+Enter. The active editor view
     /// owns the directed scalar selection; the SQL lexer never rewrites text.
-    pub(super) fn selected_execution_sql(&self) -> Result<String, String> {
+    pub(super) fn selected_query(&self) -> Result<SelectedQuery, String> {
         let doc = self
             .service
             .active_document()
@@ -109,41 +114,40 @@ impl CodisseuApp {
             .and_then(|id| self.service.remote_db.profiles.iter().find(|c| c.id == *id))
             .or(self.service.remote_db.active.as_ref())
             .map(|config| config.engine);
-        let range = if engine == Some(codisseu_core::remote::Engine::Mongo) {
-            codisseu_core::mongo_text::execution_range(
-                doc.text(),
-                selection.head,
-                (!selection.is_caret()).then(|| selection.range()),
-            )?
+        let explicit = (!selection.is_caret()).then(|| selection.range());
+        let (range, dialect) = if engine == Some(Engine::Mongo) {
+            (
+                codisseu_core::mongo_text::execution_range(doc.text(), selection.head, explicit)?,
+                None,
+            )
         } else if engine.is_some_and(|engine| !engine.is_sql()) {
-            if selection.is_caret() {
-                0..doc.len_chars()
-            } else {
-                selection.range()
-            }
+            (explicit.unwrap_or(0..doc.len_chars()), None)
         } else {
-            use codisseu_core::{
-                remote::Engine,
-                sql_text::{self, SqlDialect},
-            };
             let dialect = match engine {
                 Some(Engine::Mysql | Engine::AuroraMysql) => SqlDialect::Mysql,
                 Some(Engine::Postgres | Engine::AuroraPostgres) => SqlDialect::Postgres,
                 _ => SqlDialect::Sqlite,
             };
-            sql_text::execution_range(
-                doc.text(),
-                selection.head,
-                (!selection.is_caret()).then(|| selection.range()),
-                dialect,
-            )?
+            (
+                sql_text::execution_range(doc.text(), selection.head, explicit, dialect)?,
+                Some(dialect),
+            )
         };
-        Ok(doc
+        let sql: String = doc
             .text()
             .chars()
             .skip(range.start)
             .take(range.len())
-            .collect())
+            .collect();
+        let first_code = dialect
+            .and_then(|dialect| sql_text::first_code_offset(&sql, dialect))
+            .unwrap_or_else(|| sql.chars().take_while(|c| c.is_whitespace()).count());
+        let origin = QueryOrigin::new(doc, range.start + first_code);
+        Ok(SelectedQuery { range, sql, origin })
+    }
+
+    pub(super) fn selected_execution_sql(&self) -> Result<String, String> {
+        self.selected_query().map(|query| query.sql)
     }
 
     pub(super) fn execute_sql(&mut self) {
@@ -164,18 +168,8 @@ impl CodisseuApp {
         }
         if let Some(doc) = self.service.active_document() {
             // Keep the core command's document/version guard and scalar ranges.
-            let selection = self
-                .service
-                .active_view()
-                .and_then(|id| self.service.view(id))
-                .map_or_else(|| doc.selection(), |view| view.selection());
-            let range = match codisseu_core::sql_text::execution_range(
-                doc.text(),
-                selection.head,
-                (!selection.is_caret()).then(|| selection.range()),
-                codisseu_core::sql_text::SqlDialect::Sqlite,
-            ) {
-                Ok(range) => range,
+            let SelectedQuery { range, sql, origin } = match self.selected_query() {
+                Ok(query) => query,
                 Err(error) => {
                     self.service.last_error = Some(error);
                     self.tool_tab = ToolTab::Results;
@@ -183,20 +177,24 @@ impl CodisseuApp {
                     return;
                 }
             };
-            self.database_ui.sqlite_pending_source = Some(doc.path.clone());
-            self.database_ui.sqlite_pending_sql = Some(
-                doc.text()
-                    .chars()
-                    .skip(range.start)
-                    .take(range.end - range.start)
-                    .collect(),
-            );
+            let path = doc.path.clone();
             self.database_ui.output = false;
-            self.send(Command::ExecuteSql {
+            let command = Command::ExecuteSql {
                 id: doc.id,
                 expected_version: doc.version,
                 selection: Some(range),
-            });
+            };
+            match self.service.dispatch(command) {
+                Ok(()) => {
+                    self.database_ui.sqlite_pending_source = Some(path);
+                    self.database_ui.sqlite_pending_sql = Some(sql);
+                    self.database_ui.query_timings.start(
+                        origin,
+                        QueryBackend::Sqlite(self.service.db.latest_query_id()),
+                    );
+                }
+                Err(error) => self.service.last_error = Some(error),
+            }
             self.tool_tab = ToolTab::Results;
             self.show_activity = true;
         }

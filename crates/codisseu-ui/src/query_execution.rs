@@ -1,6 +1,119 @@
 //! Query actions share the active view's caret/selection and datasource binding.
 use super::*;
+use codisseu_core::Document;
+use std::{collections::BTreeMap, ops::Range};
+
+pub(super) struct SelectedQuery {
+    pub(super) range: Range<usize>,
+    pub(super) sql: String,
+    pub(super) origin: QueryOrigin,
+}
+
+pub(super) struct QueryOrigin {
+    document: DocumentId,
+    version: u64,
+    line: usize,
+}
+
+impl QueryOrigin {
+    pub(super) fn new(document: &Document, start: usize) -> Self {
+        Self {
+            document: document.id,
+            version: document.version,
+            line: document.char_to_line(start).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QueryBackend {
+    Remote,
+    Sqlite(u64),
+}
+
+enum QueryTiming {
+    Running {
+        backend: QueryBackend,
+        since: Instant,
+    },
+    Finished(u128),
+}
+
+#[derive(Default)]
+pub(super) struct QueryTimings {
+    documents: BTreeMap<DocumentId, (QueryOrigin, QueryTiming)>,
+}
+
+impl QueryTimings {
+    pub(super) fn start(&mut self, origin: QueryOrigin, backend: QueryBackend) {
+        self.documents.insert(
+            origin.document,
+            (
+                origin,
+                QueryTiming::Running {
+                    backend,
+                    since: Instant::now(),
+                },
+            ),
+        );
+    }
+
+    pub(super) fn sync(&mut self, service: &AppService, remote_elapsed: Option<u128>) {
+        self.documents.retain(|id, (origin, timing)| {
+            if !service
+                .documents
+                .iter()
+                .any(|doc| doc.id == *id && doc.version == origin.version)
+            {
+                return false;
+            }
+            let QueryTiming::Running { backend, .. } = timing else {
+                return true;
+            };
+            let (elapsed, pending) = match *backend {
+                QueryBackend::Remote => (remote_elapsed, service.remote_db.is_busy()),
+                QueryBackend::Sqlite(query) if service.db.latest_query_id() == query => (
+                    service.db.result.as_ref().map(|result| result.elapsed_ms),
+                    service.db.is_busy(),
+                ),
+                QueryBackend::Sqlite(_) => (None, false),
+            };
+            if let Some(elapsed) = elapsed {
+                *timing = QueryTiming::Finished(elapsed);
+                return true;
+            }
+            pending
+        });
+    }
+}
+
 impl CodisseuApp {
+    pub(super) fn query_timing_marker(
+        &self,
+        id: DocumentId,
+        version: u64,
+        ctx: &egui::Context,
+    ) -> Option<(usize, String, bool)> {
+        let (origin, timing) = self.database_ui.query_timings.documents.get(&id)?;
+        if origin.version != version {
+            return None;
+        }
+        let label = match timing {
+            QueryTiming::Running { since, .. } => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                format!("{:.1} s…", since.elapsed().as_secs_f64())
+            }
+            QueryTiming::Finished(0) => "<1 ms".into(),
+            QueryTiming::Finished(ms) if *ms < 1000 => format!("{ms} ms"),
+            QueryTiming::Finished(ms) => format!("{:.2} s", *ms as f64 / 1000.),
+        };
+        Some((
+            origin.line,
+            label,
+            matches!(timing, QueryTiming::Finished(_)),
+        ))
+    }
+
     pub(super) fn query_execution_error(&self, ui: &mut egui::Ui, error: &str) {
         crate::status_messages::status_message(ui, error);
         egui::ScrollArea::vertical()

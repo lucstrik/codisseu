@@ -265,6 +265,10 @@ impl DbService {
     pub fn is_busy(&self) -> bool {
         !self.pending.is_empty()
     }
+    /// Identity assigned to the latest accepted query, including while it runs.
+    pub fn latest_query_id(&self) -> u64 {
+        self.latest_query
+    }
     /// Identity of the currently published query result, suitable for presentation caches.
     /// Enqueueing a query or clearing the result returns `None` until a result is published.
     pub fn result_revision(&self) -> Option<u64> {
