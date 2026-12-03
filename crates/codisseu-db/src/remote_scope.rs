@@ -19,8 +19,15 @@ pub(super) struct Storage {
     owner: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatabaseProject {
+    pub identity: PathBuf,
+    /// The matching folder or workspace file, validated by the workspace loader.
+    pub companion: Option<PathBuf>,
+}
+
 pub(super) struct MetadataLock {
-    _file: fs::File,
+    file: fs::File,
 }
 impl MetadataLock {
     pub(super) fn acquire(path: &Path) -> Result<Self, String> {
@@ -43,7 +50,13 @@ impl MetadataLock {
             .map_err(|_| "Outra janela está gravando este cadastro; tente novamente")?;
         // The OS releases the lock if the process crashes. Keep its empty inode
         // so another waiting/opening window never locks an unrelated inode.
-        Ok(Self { _file: file })
+        Ok(Self { file })
+    }
+}
+
+impl Drop for MetadataLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 
@@ -55,7 +68,11 @@ pub(super) fn empty_path(anchor: &Path) -> PathBuf {
 
 /// Runs on the file-session worker. Ordinary user files are unaffected; managed
 /// consoles must belong to the restored project, including legacy association.
-pub(crate) fn restorable_console(anchor: &Path, project: Option<&Path>, path: &Path) -> bool {
+pub(crate) fn restorable_console(
+    anchor: &Path,
+    project: Option<&DatabaseProject>,
+    path: &Path,
+) -> bool {
     let Ok(anchor) = canonical_anchor(anchor) else {
         return false;
     };
@@ -176,7 +193,7 @@ impl Storage {
     }
     pub(super) fn metadata_guard(
         &mut self,
-        project: Option<&Path>,
+        project: Option<&DatabaseProject>,
         path: &Path,
     ) -> Result<MetadataLock, String> {
         let guard = MetadataLock::acquire(&self.anchor.with_extension("database-scope.json"))?;
@@ -215,15 +232,15 @@ impl Storage {
             })
     }
 
-    pub(super) fn claim(&mut self, project: &Path) -> Result<(), String> {
-        if fs::canonicalize(project).map_err(|e| e.to_string())? != project {
+    pub(super) fn claim(&mut self, project: &DatabaseProject) -> Result<(), String> {
+        if fs::canonicalize(&project.identity).map_err(|e| e.to_string())? != project.identity {
             return Err("Identidade do projeto mudou; vínculo não alterado".into());
         }
         let marker = self.anchor.with_extension("database-scope.json");
         let _lock = MetadataLock::acquire(&marker)?;
         self.owner = owner_from_marker(&marker)?;
         if let Some(owner) = &self.owner {
-            return if owner == project {
+            return if owner == &project.identity {
                 Ok(())
             } else {
                 Err("Os bancos anteriores já foram vinculados a outro projeto".into())
@@ -257,17 +274,35 @@ impl Storage {
             &marker,
             &LegacyOwner {
                 schema_version: 1,
-                workspace: Some(project.to_path_buf()),
+                workspace: Some(project.identity.clone()),
             },
         )?;
-        self.owner = Some(project.to_path_buf());
+        self.owner = Some(project.identity.clone());
         Ok(())
     }
 
-    pub(super) fn path(&self, project: Option<&Path>) -> Result<PathBuf, String> {
+    pub(super) fn path(&self, project: Option<&DatabaseProject>) -> Result<PathBuf, String> {
         let Some(project) = project else {
             return Ok(empty_path(&self.anchor));
         };
+        let primary = self.identity_path(&project.identity)?;
+        let Some(companion) = &project.companion else {
+            return Ok(primary);
+        };
+        // A preexisting catalogue or query index retains its owning scope,
+        // even if the user removed its last entry. Missing scopes converge on
+        // the same backing folder regardless of which representation opens first.
+        if has_project_data(&primary) {
+            return Ok(primary);
+        }
+        let companion_path = self.identity_path(companion)?;
+        if has_project_data(&companion_path) || companion.is_dir() {
+            return Ok(companion_path);
+        }
+        Ok(primary)
+    }
+
+    fn identity_path(&self, project: &Path) -> Result<PathBuf, String> {
         let canonical = fs::canonicalize(project).map_err(|e| e.to_string())?;
         if canonical != project {
             return Err("Identidade do projeto mudou; bancos anteriores preservados".into());
@@ -283,4 +318,17 @@ impl Storage {
             .join(format!("{hash:x}"))
             .join("database/datasources.json"))
     }
+}
+
+fn has_project_data(profile: &Path) -> bool {
+    [
+        profile.to_path_buf(),
+        profile.with_extension("console-bindings.json"),
+        profile.with_file_name("consoles"),
+    ]
+    .into_iter()
+    .any(|path| match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    })
 }

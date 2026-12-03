@@ -1,3 +1,17 @@
+# Codisseu 0.1.0-alpha.7 — conexões de banco de dados
+
+O painel Database recupera conexões e consoles entre uma pasta e o arquivo
+`.code-workspace` de mesmo nome dentro dela, quando todas as raízes declaradas
+pertencem à pasta e existe apenas um cadastro. Se ambos os escopos já contêm
+dados, cada um mantém seus registros. Workspaces de outro nome ou com raízes
+externas têm cadastro próprio.
+
+No diálogo, **Save** informa quando o cadastro foi gravado, e **Test Connection**
+mostra o resultado da tentativa sem salvar o formulário. **Connect** mantém o
+diálogo aberto em caso de erro para permitir corrigir os campos.
+
+## Histórico da alpha.6
+
 # Codisseu 0.1.0-alpha.6 — restauração da sessão
 
 Ao reabrir pelo ícone, o Codisseu retoma a pasta e as abas da última sessão,

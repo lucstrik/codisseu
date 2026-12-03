@@ -34,6 +34,8 @@ pub(super) struct DatabaseUi {
     sqlite_revision: Option<u64>,
     config: ConnectionConfig,
     password: String,
+    datasource_action: Option<DatasourceAction>,
+    datasource_feedback: Option<Result<String, String>>,
     options: bool,
     ssl: bool,
     pub preview: Option<String>,
@@ -70,12 +72,21 @@ pub(super) struct DatabaseUi {
     exit_wait: bool,
     widths: Vec<f32>,
 }
+
+#[derive(Clone, Copy)]
+enum DatasourceAction {
+    Save,
+    Test,
+    Connect,
+}
+
 impl DatabaseUi {
     fn select(&mut self, c: ConnectionConfig) {
         self.selected_source = Some(c.id.clone());
         self.sqlite = false;
         self.config = c;
         self.password.clear();
+        self.datasource_feedback = None;
         self.options = false;
         self.ssl = false;
     }
@@ -166,6 +177,7 @@ impl CodisseuApp {
             self.transfer_views = Default::default();
             self.grid_selection = Default::default();
         }
+        self.finish_datasource_action();
         let identity = self.service.remote_db.active.as_ref().map(|c| {
             format!(
                 "{}:{}:{}:{}:{}",
@@ -331,6 +343,11 @@ impl CodisseuApp {
         }
     }
     pub(super) fn remote_send(&mut self, command: RemoteCommand) {
+        if let Err(error) = self.dispatch_remote(command) {
+            self.service.remote_db.error = Some(error);
+        }
+    }
+    fn dispatch_remote(&mut self, command: RemoteCommand) -> Result<(), String> {
         #[cfg(test)]
         if matches!(
             command,
@@ -359,9 +376,7 @@ impl CodisseuApp {
                     | RemoteCommand::Rollback
             )
         {
-            self.service.remote_db.error =
-                Some("Envie ou descarte as alterações locais antes desta ação".into());
-            return;
+            return Err("Envie ou descarte as alterações locais antes desta ação".into());
         }
         let table = match &command {
             RemoteCommand::LoadTable(t) | RemoteCommand::LoadTablePage { table: t, .. } => {
@@ -370,9 +385,8 @@ impl CodisseuApp {
             _ => None,
         };
         let reset_page = matches!(command, RemoteCommand::LoadTable(_));
-        if let Err(e) = self.service.dispatch(Command::RemoteDatabase(command)) {
-            self.service.remote_db.error = Some(e);
-        } else if let Some(table) = table {
+        self.service.dispatch(Command::RemoteDatabase(command))?;
+        if let Some(table) = table {
             self.database_ui.pending_result_source = Some(None);
             self.database_ui.pending_sql = None;
             self.database_ui.table = Some(table);
@@ -380,6 +394,7 @@ impl CodisseuApp {
                 self.database_ui.page_offset = 0;
             }
         }
+        Ok(())
     }
     fn open_datasources(&mut self) {
         let target = self
@@ -1062,19 +1077,112 @@ impl CodisseuApp {
             }
         }
     }
+    fn start_datasource_action(&mut self, action: DatasourceAction) {
+        let config = self.database_ui.config.clone();
+        let password = self.database_ui.password.clone();
+        let command = match action {
+            DatasourceAction::Save => RemoteCommand::SaveRemembered { config, password },
+            DatasourceAction::Test | DatasourceAction::Connect => {
+                RemoteCommand::ConnectRemembered {
+                    config,
+                    password,
+                    test: matches!(action, DatasourceAction::Test),
+                }
+            }
+        };
+        self.database_ui.datasource_feedback = None;
+        match self.dispatch_remote(command) {
+            Ok(()) => self.database_ui.datasource_action = Some(action),
+            Err(error) => self.database_ui.datasource_feedback = Some(Err(error)),
+        }
+    }
+
+    fn finish_datasource_action(&mut self) {
+        if self.service.remote_db.is_busy() {
+            return;
+        }
+        let Some(action) = self.database_ui.datasource_action.take() else {
+            return;
+        };
+        if let Some(error) = &self.service.remote_db.error {
+            self.database_ui.datasource_feedback = Some(Err(error.clone()));
+            return;
+        }
+        if matches!(action, DatasourceAction::Connect) {
+            self.database_ui.remote_results = true;
+            self.close_datasource_window();
+            return;
+        }
+        if matches!(action, DatasourceAction::Save)
+            && let Some(saved) = self
+                .service
+                .remote_db
+                .profiles
+                .iter()
+                .find(|profile| profile.id == self.database_ui.config.id)
+        {
+            self.database_ui.config = saved.clone();
+        }
+        self.database_ui.datasource_feedback = Some(Ok(self.service.remote_db.status.clone()));
+    }
+
+    fn close_datasource_window(&mut self) {
+        self.database_ui.dialog = false;
+        self.database_ui.password.clear();
+        self.database_ui.datasource_action = None;
+        self.database_ui.datasource_feedback = None;
+        self.focus_editor = true;
+    }
+
+    fn datasource_status(&self, ui: &mut egui::Ui) {
+        let (message, error) = match &self.database_ui.datasource_action {
+            Some(DatasourceAction::Save) => ("Salvando configuração…", false),
+            Some(DatasourceAction::Test) => ("Testando conexão…", false),
+            Some(DatasourceAction::Connect) => ("Conectando…", false),
+            None => match &self.database_ui.datasource_feedback {
+                Some(Ok(status)) => (status.as_str(), false),
+                Some(Err(error)) => (error.as_str(), true),
+                None if self.service.remote_db.is_busy() => {
+                    ("Aguardando a operação de banco em andamento…", false)
+                }
+                None => self
+                    .service
+                    .remote_db
+                    .project_load_error()
+                    .map_or(("", false), |error| (error, true)),
+            },
+        };
+        let tint = if error {
+            self.tokens.error
+        } else {
+            self.tokens.text
+        };
+        crate::status_messages::publish(ui.ctx(), message);
+        ui.add_sized(
+            [ui.available_width(), 24.],
+            egui::Label::new(RichText::new(message).color(color(tint))).truncate(),
+        )
+        .on_hover_text(message);
+    }
+
     pub(super) fn datasource_window(&mut self, ctx: &egui::Context) {
         if !self.database_ui.dialog {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.database_ui.dialog = false;
-            self.focus_editor = true;
+            self.close_datasource_window();
             return;
         }
+        let busy = self.service.remote_db.is_busy();
+        let editing = self.database_ui.datasource_action.is_none();
+        let current_config = self
+            .database_ui
+            .datasource_feedback
+            .as_ref()
+            .map(|_| self.database_ui.config.clone());
+        let mut password_changed = false;
         let mut close = false;
-        let mut save = false;
-        let mut connect = false;
-        let mut test = false;
+        let mut action = None;
         let mut delete = false;
         let width = (self.tokens.database_dialog_width - 2.)
             .min((ctx.content_rect().width() - 32.).max(300.));
@@ -1094,6 +1202,7 @@ impl CodisseuApp {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(egui::vec2(tree_width, body_height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if !editing { ui.disable(); }
                     ui.set_min_size(egui::vec2(tree_width, body_height));
                     let origin=ui.cursor().min;
                     let rail=egui::Rect::from_min_size(origin,egui::vec2(45.,body_height));
@@ -1104,7 +1213,7 @@ impl CodisseuApp {
                         ui.horizontal(|ui|{ui.set_min_height(30.);ui.add_space(4.);ui.label(RichText::new("Data Sources").strong());});
                         ui.horizontal(|ui| {
                             self.datasource_add_menu(ui);
-                            delete = db_icon(ui, Icon::Remove, "Remover cadastro selecionado", !self.service.remote_db.is_busy() && self.service.remote_db.profiles.iter().any(|c| c.id == self.database_ui.config.id)).clicked();
+                            delete = db_icon(ui, Icon::Remove, "Remover cadastro selecionado", !busy && self.service.remote_db.profiles.iter().any(|c| c.id == self.database_ui.config.id)).clicked();
                         });
                         ui.add_space(8.);
                         ui.horizontal(|ui|{ui.set_min_height(22.);ui.label(RichText::new("Project Data Sources").color(color(self.tokens.muted)));});
@@ -1130,7 +1239,9 @@ impl CodisseuApp {
                             ui.spacing_mut().item_spacing.x = 8.;
                             let label = ui.add_sized([45., self.tokens.control_height], egui::Label::new("Name:"));
                             let field_width = (ui.available_width()-42.).max(40.);
-                            ui.add_sized([field_width,self.tokens.control_height], egui::TextEdit::singleline(&mut self.database_ui.config.name).id_salt("ds.name").margin(egui::vec2(8.,5.))).labelled_by(label.id);
+                            ui.add_enabled_ui(editing, |ui| {
+                                ui.add_sized([field_width,self.tokens.control_height], egui::TextEdit::singleline(&mut self.database_ui.config.name).id_salt("ds.name").margin(egui::vec2(8.,5.))).labelled_by(label.id);
+                            });
                             close |= db_icon(ui, Icon::Close, "Fechar datasources", true).clicked();
                         });
                         ui.add_space(10.);
@@ -1141,8 +1252,9 @@ impl CodisseuApp {
                             if database_tab(ui,"SSL",self.database_ui.ssl,&self.tokens).clicked() { self.database_ui.ssl=true; self.database_ui.options=false; }
                         });
                         ui.add_space(20.);
-                        let form_height = (body_height-129.).max(100.);
+                        let form_height = (body_height-153.).max(60.);
                         egui::ScrollArea::vertical().id_salt("ds.body.scroll").max_height(form_height).min_scrolled_height(form_height).auto_shrink([false,false]).codisseu().show(ui, |ui| {
+                            if !editing { ui.disable(); }
                             ui.spacing_mut().item_spacing.y = self.tokens.database_form_row_gap;
                             let label_width = if self.database_ui.options {self.tokens.database_options_label_width} else {self.tokens.database_form_label_width};
                             let c = &mut self.database_ui.config;
@@ -1202,7 +1314,7 @@ impl CodisseuApp {
                                 db_form_row(ui, "Authentication:", label_width, |ui, _| { ui.label(if c.engine==Engine::Memcached { "Sem autenticação" } else { "User & Password" }); });
                                 db_form_row(ui, "User:", label_width, |ui, label| { ui.add_enabled(c.engine!=Engine::Memcached,egui::TextEdit::singleline(&mut c.username).id_salt("ds.user").desired_width((ui.available_width()-self.tokens.database_form_trailing_width).max(80.)).margin(egui::vec2(8.,5.))).labelled_by(label); });
                                 db_form_row(ui, "Password:", label_width, |ui, label| {
-                                    ui.add_enabled(c.engine!=Engine::Memcached,egui::TextEdit::singleline(&mut self.database_ui.password).password(true).hint_text(if c.save_credentials { "<saved or enter password>" } else { "<hidden>" }).id_salt("ds.password").desired_width((ui.available_width()-self.tokens.database_form_trailing_width).max(80.)).margin(egui::vec2(8.,5.))).labelled_by(label);
+                                    password_changed = ui.add_enabled(c.engine!=Engine::Memcached,egui::TextEdit::singleline(&mut self.database_ui.password).password(true).hint_text(if c.save_credentials { "<saved or enter password>" } else { "<hidden>" }).id_salt("ds.password").desired_width((ui.available_width()-self.tokens.database_form_trailing_width).max(80.)).margin(egui::vec2(8.,5.))).labelled_by(label).changed();
                                     ui.add_space(14.);
                                     ui.label("Save:");
                                     ui.add_space(4.);
@@ -1229,10 +1341,9 @@ impl CodisseuApp {
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.;
-                            if ui.add_enabled(!self.service.remote_db.is_busy(),egui::Button::new(RichText::new("Test Connection").color(color(self.tokens.accent))).frame(false).min_size(egui::vec2(106.,28.))).clicked() { test=true; }
-                            let status = self.service.remote_db.error.as_deref().unwrap_or(&self.service.remote_db.status);
-                            crate::status_messages::status_message(ui, status).on_hover_text(status);
+                            if ui.add_enabled(!busy,egui::Button::new(RichText::new("Test Connection").color(color(self.tokens.accent))).frame(false).min_size(egui::vec2(106.,28.))).clicked() { action = Some(DatasourceAction::Test); }
                         });
+                        self.datasource_status(ui);
                     });
                 });
             });
@@ -1242,42 +1353,28 @@ impl CodisseuApp {
                 ui.set_width(width-30.);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
                     ui.spacing_mut().item_spacing.x=12.;
-                    save = ui.add_enabled(!self.service.remote_db.is_busy(),self.tokens.dialog_button("Apply",false)).clicked();
+                    if ui.add_enabled(!busy,self.tokens.dialog_button("Save",false)).clicked() { action = Some(DatasourceAction::Save); }
                     close |= ui.add(self.tokens.dialog_button("Cancel",false)).clicked();
-                    connect = ui.add_enabled(!self.service.remote_db.is_busy(),self.tokens.dialog_button("Connect",true)).clicked();
+                    if ui.add_enabled(!busy,self.tokens.dialog_button("Connect",true)).clicked() { action = Some(DatasourceAction::Connect); }
                 });
             });
         });
-        if save {
-            self.remote_send(RemoteCommand::SaveRemembered {
-                config: self.database_ui.config.clone(),
-                password: self.database_ui.password.clone(),
-            });
+        if password_changed
+            || current_config.is_some_and(|before| self.database_ui.config != before)
+        {
+            self.database_ui.datasource_feedback = None;
+            ctx.request_repaint();
         }
-        if delete {
+        if close {
+            self.close_datasource_window();
+        } else if delete {
             self.remote_send(RemoteCommand::DeleteRemembered(
                 self.database_ui.config.id.clone(),
             ));
-        }
-        if test || connect {
-            if !self.database_ui.staged.is_empty() {
-                self.service.remote_db.error =
-                    Some("Descarte ou envie as alterações locais antes de trocar a conexão".into());
-            } else {
-                self.database_ui.remote_results = true;
-                self.remote_send(RemoteCommand::ConnectRemembered {
-                    config: self.database_ui.config.clone(),
-                    password: self.database_ui.password.clone(),
-                    test,
-                });
-                if connect {
-                    close = true;
-                }
-            }
-        }
-        if close {
-            self.database_ui.dialog = false;
-            self.database_ui.password.clear();
+            ctx.request_repaint();
+        } else if let Some(action) = action {
+            self.start_datasource_action(action);
+            ctx.request_repaint();
         }
     }
     pub(super) fn execute_remote(&mut self) {

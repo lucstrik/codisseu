@@ -721,6 +721,7 @@ struct OpenedFile {
 struct Workspace {
     file: Option<PathBuf>,
     folders: Vec<workspace_file::WorkspaceFolder>,
+    database_project: remote::DatabaseProject,
     project_encodings: BTreeMap<PathBuf, FileEncoding>,
     encoding: FileEncoding,
     path: PathBuf,
@@ -3147,9 +3148,7 @@ impl AppService {
                     .file
                     .clone()
                     .unwrap_or_else(|| workspace.path.clone());
-                let database_change = self
-                    .remote_db
-                    .prepare_project_change(Some(project_identity.clone()))?;
+                let database_change = self.prepare_database_scope(&workspace.database_project)?;
                 self.api.set_project_with_root(
                     project_identity.clone(),
                     workspace
@@ -3253,7 +3252,7 @@ impl AppService {
                         .unwrap_or_else(|| workspace.path.clone());
                     let database_change = self
                         .remote_db
-                        .prepare_project_change(Some(project_identity.clone()))?;
+                        .prepare_project_change(Some(workspace.database_project.clone()))?;
                     self.api.set_project_with_root(
                         project_identity.clone(),
                         workspace

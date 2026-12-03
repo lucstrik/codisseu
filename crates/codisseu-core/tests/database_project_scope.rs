@@ -1,6 +1,6 @@
 //! Real persisted metadata and query files; no network or credential access.
 use codisseu_core::{
-    AppService, Command,
+    AppService, Command, ProjectFileCommand,
     remote::{ConnectionConfig, RemoteCommand},
 };
 use std::{
@@ -117,6 +117,161 @@ fn workspace_files_in_same_directory_keep_database_namespaces_separate() {
 }
 
 #[test]
+fn conventional_workspace_loads_project_connections_and_restores_the_same_query() {
+    let owned = tempfile::tempdir().unwrap();
+    let root = project(owned.path(), "project");
+    project(&root, "service-a");
+    project(&root, "service-b");
+    let workspace = root.join("project.code-workspace");
+    let peer = root.join("peer.code-workspace");
+    let folders = r#"{"folders":[{"path":"service-a"},{"path":"service-b"}]}"#;
+    fs::write(&workspace, folders).unwrap();
+    fs::write(&peer, folders).unwrap();
+    let anchor = owned.path().join("profile/session.json");
+    let mut app = AppService::new(anchor.clone());
+    run(&mut app, Command::OpenWorkspace(root.clone()));
+    save(&mut app, "folder-source");
+    assert_eq!(app.remote_db.status, "Configuração salva");
+    let query_path = query(&mut app, "folder-source");
+
+    run(&mut app, Command::OpenWorkspace(workspace.clone()));
+    assert_eq!(app.workspace_path(), Some(workspace.as_path()));
+    assert_eq!(app.remote_db.profiles, vec![config("folder-source")]);
+    assert_eq!(
+        app.remote_db.console_target(&query_path),
+        Ok(Some("folder-source"))
+    );
+    assert!(app.remote_db.active.is_none());
+    save(&mut app, "workspace-source");
+    run(&mut app, Command::OpenFile(query_path.clone()));
+    run(&mut app, Command::PersistSession);
+    drop(app);
+
+    let mut restarted = AppService::new(anchor);
+    run(&mut restarted, Command::RestoreSession);
+    assert_eq!(restarted.workspace_path(), Some(workspace.as_path()));
+    assert_eq!(restarted.active_document().unwrap().path, query_path);
+    assert_eq!(restarted.remote_db.profiles.len(), 2);
+    run(&mut restarted, Command::OpenWorkspace(peer));
+    assert!(restarted.remote_db.profiles.is_empty());
+    assert!(restarted.remote_db.console_bindings.is_empty());
+    run(&mut restarted, Command::OpenWorkspace(root));
+    assert_eq!(
+        restarted.remote_db.profiles,
+        vec![config("folder-source"), config("workspace-source")]
+    );
+    assert_eq!(
+        restarted.remote_db.console_target(&query_path),
+        Ok(Some("folder-source"))
+    );
+}
+
+#[test]
+fn existing_workspace_storage_is_reused_only_for_a_matching_project_without_its_own_catalogue() {
+    let owned = tempfile::tempdir().unwrap();
+    for (name, folder_has_data) in [("workspace-only", false), ("both", true)] {
+        let root = project(owned.path(), name);
+        let workspace = root.join(format!("{name}.code-workspace"));
+        project(&root, "child");
+        project(owned.path(), "external");
+        let anchor = owned.path().join("profile/session.json");
+        // This workspace initially includes a root outside its carrier. Old
+        // versions also created workspace-specific directories for this file.
+        fs::write(
+            &workspace,
+            r#"{"folders":[{"path":"child"},{"path":"../external"}]}"#,
+        )
+        .unwrap();
+        let mut app = AppService::new(anchor.clone());
+        run(&mut app, Command::OpenWorkspace(workspace.clone()));
+        save(&mut app, "older-workspace-source");
+        let existing_query = query(&mut app, "older-workspace-source");
+        run(&mut app, Command::OpenWorkspace(root.clone()));
+        assert!(app.remote_db.profiles.is_empty());
+        if folder_has_data {
+            save(&mut app, "folder-source");
+        }
+        drop(app);
+
+        fs::write(&workspace, r#"{"folders":[{"path":"child"}]}"#).unwrap();
+        let mut app = AppService::new(anchor);
+        run(&mut app, Command::OpenWorkspace(root));
+        if folder_has_data {
+            assert_eq!(app.remote_db.profiles, vec![config("folder-source")]);
+            assert!(app.remote_db.console_bindings.is_empty());
+        } else {
+            assert_eq!(
+                app.remote_db.profiles,
+                vec![config("older-workspace-source")]
+            );
+            assert!(app.remote_db.console_bindings.contains_key(&existing_query));
+        }
+        run(&mut app, Command::OpenWorkspace(workspace));
+        assert_eq!(
+            app.remote_db.profiles,
+            vec![config("older-workspace-source")]
+        );
+        assert!(app.remote_db.console_bindings.contains_key(&existing_query));
+    }
+}
+
+#[test]
+fn refreshing_an_edited_workspace_refreshes_database_scope_after_transactions_end() {
+    let owned = tempfile::tempdir().unwrap();
+    let root = project(owned.path(), "project");
+    project(&root, "child");
+    let external = project(owned.path(), "external");
+    let workspace = root.join("project.code-workspace");
+    fs::write(&workspace, r#"{"folders":[{"path":"child"}]}"#).unwrap();
+    let mut app = AppService::new(owned.path().join("profile/session.json"));
+    run(&mut app, Command::OpenWorkspace(root.clone()));
+    save(&mut app, "local-source");
+    run(&mut app, Command::OpenWorkspace(workspace.clone()));
+    assert_eq!(app.remote_db.profiles, vec![config("local-source")]);
+    let query_path = query(&mut app, "local-source");
+
+    fs::write(
+        &workspace,
+        r#"{"folders":[{"path":"child"},{"path":"../external"}]}"#,
+    )
+    .unwrap();
+    run(&mut app, Command::ProjectFile(ProjectFileCommand::Refresh));
+    assert!(
+        app.project_files
+            .error
+            .as_ref()
+            .is_some_and(|error| error.contains("Feche as queries"))
+    );
+    app.dispatch(Command::OpenWorkspace(workspace)).unwrap();
+    settle(&mut app);
+    assert!(
+        app.last_error
+            .take()
+            .is_some_and(|error| error.contains("Feche as queries"))
+    );
+    assert_eq!(app.active_document().unwrap().path, query_path);
+    let id = app.active_document().unwrap().id;
+    run(&mut app, Command::Close { id, discard: false });
+    app.remote_db.transaction = true;
+    run(&mut app, Command::ProjectFile(ProjectFileCommand::Refresh));
+    assert!(
+        app.project_files
+            .error
+            .as_ref()
+            .is_some_and(|error| error.contains("Rollback"))
+    );
+    assert!(!app.workspace_roots().contains(&external));
+    assert_eq!(app.remote_db.profiles, vec![config("local-source")]);
+
+    app.remote_db.transaction = false;
+    run(&mut app, Command::ProjectFile(ProjectFileCommand::Refresh));
+    assert!(app.workspace_roots().contains(&external));
+    assert!(app.remote_db.profiles.is_empty());
+    run(&mut app, Command::OpenWorkspace(root));
+    assert_eq!(app.remote_db.profiles, vec![config("local-source")]);
+}
+
+#[test]
 fn contaminated_legacy_session_never_assigns_databases_or_queries_until_explicit_claim() {
     let owned = tempfile::tempdir().unwrap();
     let a = project(owned.path(), "a");
@@ -194,11 +349,56 @@ fn invalid_legacy_association_is_preserved_and_does_not_expose_connections() {
     let bytes = fs::read(&legacy).unwrap();
     let mut app = AppService::new(anchor);
     settle(&mut app);
-    app.dispatch(Command::OpenWorkspace(a)).unwrap();
+    app.dispatch(Command::OpenWorkspace(a.clone())).unwrap();
     settle(&mut app);
     assert!(app.remote_db.profiles.is_empty());
-    assert!(app.remote_db.error.is_some());
-    assert_eq!(fs::read_to_string(marker).unwrap(), "{invalid}");
+    assert!(
+        app.remote_db
+            .error
+            .as_ref()
+            .is_some_and(|error| error.contains("Associação de bancos inválida"))
+    );
+    app.dispatch(Command::RemoteDatabase(RemoteCommand::Save(config(
+        "blocked",
+    ))))
+    .unwrap();
+    settle(&mut app);
+    assert!(
+        app.remote_db
+            .error
+            .as_ref()
+            .is_some_and(|error| error.contains("arquivos preservados"))
+    );
+
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut test = config("probe");
+    test.host = std::net::Ipv4Addr::LOCALHOST.to_string();
+    test.port = listener.local_addr().unwrap().port();
+    test.timeout_secs = 1;
+    listener.set_nonblocking(true).unwrap();
+    app.dispatch(Command::RemoteDatabase(RemoteCommand::ConnectRemembered {
+        config: test,
+        password: "disposable-fixture".into(),
+        test: true,
+    }))
+    .unwrap();
+    settle(&mut app);
+    assert!(
+        listener.accept().is_ok(),
+        "test should reach the local endpoint despite a storage error"
+    );
+    assert!(
+        app.remote_db.error.is_some(),
+        "fixture never completes the database handshake"
+    );
+    assert!(app.remote_db.profiles.is_empty());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "{invalid}");
+    assert_eq!(fs::read(&legacy).unwrap(), bytes);
+
+    fs::write(&marker, r#"{"schema_version":1,"workspace":null}"#).unwrap();
+    run(&mut app, Command::OpenWorkspace(a));
+    save(&mut app, "after-recovery");
+    assert_eq!(app.remote_db.profiles, vec![config("after-recovery")]);
     assert_eq!(fs::read(legacy).unwrap(), bytes);
 }
 
