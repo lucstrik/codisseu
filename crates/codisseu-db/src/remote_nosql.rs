@@ -15,6 +15,7 @@ use mongodb::{
     options::{
         AuthMechanism, ClientOptions, Credential, ReadPreference, ServerAddress, Tls, TlsOptions,
     },
+    results::CollectionType,
 };
 use std::time::{Duration, Instant};
 use tokio::{
@@ -247,6 +248,7 @@ impl NoSqlSession {
             let mut cursor = client
                 .database(&config.database)
                 .list_collections()
+                .filter(doc! {"name": {"$not": {"$regex": r"^system\."}}})
                 .batch_size(32)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -259,7 +261,13 @@ impl NoSqlSession {
                 objects.push(DbObject {
                     namespace: config.database.clone(),
                     name: collection.name,
-                    kind: "collection".into(),
+                    kind: match collection.collection_type {
+                        CollectionType::View => "view",
+                        CollectionType::Timeseries => "timeseries",
+                        CollectionType::Collection => "collection",
+                        _ => "object",
+                    }
+                    .into(),
                     columns: Vec::new(),
                 });
             }

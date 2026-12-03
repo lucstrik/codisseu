@@ -76,10 +76,10 @@ impl AppService {
             && self
                 .documents
                 .iter()
-                .any(|document| self.remote_db.is_console_path(&document.path))
+                .any(|document| self.remote_db.is_managed_database_path(&document.path))
         {
             return Err(
-                "Feche as queries do projeto antes de atualizar seu escopo de banco".into(),
+                "Feche as queries e os arquivos SQL do projeto antes de atualizar seu escopo de banco".into(),
             );
         }
         self.remote_db.prepare_project_change(Some(project.clone()))

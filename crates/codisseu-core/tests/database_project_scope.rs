@@ -1,7 +1,7 @@
 //! Real persisted metadata and query files; no network or credential access.
 use codisseu_core::{
     AppService, Command, ProjectFileCommand,
-    remote::{ConnectionConfig, RemoteCommand},
+    remote::{ConnectionConfig, DatabaseFileKind, RemoteCommand},
 };
 use std::{
     fs,
@@ -524,6 +524,77 @@ fn claiming_legacy_never_hides_existing_project_data() {
         serde_json::from_slice::<Vec<ConnectionConfig>>(&fs::read(legacy).unwrap()).unwrap(),
         vec![config("old")]
     );
+}
+
+#[test]
+fn same_project_refresh_protects_an_open_scratch_even_after_the_file_disappears() {
+    let owned = tempfile::tempdir().unwrap();
+    let root = project(owned.path(), "carrier");
+    let anchor = owned.path().join("profile/session.json");
+    let mut app = AppService::new(anchor);
+    run(&mut app, Command::OpenWorkspace(root.clone()));
+    let original_scope = app.remote_db.project().unwrap().clone();
+    run(
+        &mut app,
+        Command::RemoteDatabase(RemoteCommand::CreateDatabaseFile(DatabaseFileKind::Scratch)),
+    );
+    let scratch = app.active_document().unwrap().path.clone();
+    fs::remove_file(&scratch).unwrap();
+    run(
+        &mut app,
+        Command::RemoteDatabase(RemoteCommand::RefreshDatabaseFiles),
+    );
+    assert!(app.remote_db.database_files.is_empty());
+    fs::write(
+        root.join("carrier.code-workspace"),
+        r#"{"folders":[{"path":"."}]}"#,
+    )
+    .unwrap();
+    app.dispatch(Command::OpenWorkspace(root)).unwrap();
+    settle(&mut app);
+    assert!(app.last_error.as_deref().unwrap().contains("arquivos SQL"));
+    assert_eq!(app.remote_db.project(), Some(&original_scope));
+    assert_eq!(app.active_document().unwrap().path, scratch);
+}
+
+#[test]
+fn legacy_claim_rechecks_sql_files_created_by_a_different_window() {
+    let owned = tempfile::tempdir().unwrap();
+    let root = project(owned.path(), "a");
+    let anchor = owned.path().join("profile/session.json");
+    fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+    fs::write(
+        anchor.with_extension("datasources.json"),
+        serde_json::to_vec(&vec![config("old")]).unwrap(),
+    )
+    .unwrap();
+    let mut first = AppService::new_with_profile(anchor.clone(), anchor.clone());
+    let mut stale = AppService::new_with_profile(owned.path().join("stale.json"), anchor.clone());
+    run(&mut first, Command::OpenWorkspace(root.clone()));
+    run(&mut stale, Command::OpenWorkspace(root));
+    run(
+        &mut first,
+        Command::RemoteDatabase(RemoteCommand::CreateDatabaseFile(
+            DatabaseFileKind::Template,
+        )),
+    );
+    let template = first.active_document().unwrap().path.clone();
+    assert!(stale.remote_db.database_files.is_empty());
+    stale.dispatch(Command::ClaimLegacyDatabase).unwrap();
+    settle(&mut stale);
+    assert!(
+        stale
+            .remote_db
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("já possui arquivos SQL")
+    );
+    assert!(template.is_file());
+    let marker: serde_json::Value =
+        serde_json::from_slice(&fs::read(anchor.with_extension("database-scope.json")).unwrap())
+            .unwrap();
+    assert!(marker["workspace"].is_null());
 }
 
 #[test]

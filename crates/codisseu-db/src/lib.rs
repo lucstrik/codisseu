@@ -3,6 +3,7 @@
 //! docs/db-reuse-provenance.md. No GUI dependency or automatic connection.
 pub mod cell_edit;
 mod console_files;
+mod database_files;
 mod mongo_options;
 mod mongo_shell;
 pub mod mongo_text;

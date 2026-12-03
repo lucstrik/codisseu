@@ -243,14 +243,22 @@ fn sidebar_visibility_preserves_loaded_catalog_expansion_and_zero_commands() {
     db.active = Some(config);
     db.namespaces = vec!["fixture".into()];
     db.namespaces_loaded = true;
-    db.namespace_objects.insert(
-        "fixture".into(),
-        vec![remote::DbObject {
-            namespace: "fixture".into(),
-            name: "people".into(),
-            kind: "TABLE".into(),
-            columns: Vec::new(),
-        }],
+    db.explorer_catalog.insert(
+        ("fixture".into(), CatalogGroup::Tables),
+        remote::CatalogPage {
+            request: remote::CatalogRequest {
+                namespace: "fixture".into(),
+                ..Default::default()
+            },
+            objects: vec![remote::DbObject {
+                namespace: "fixture".into(),
+                name: "people".into(),
+                kind: "TABLE".into(),
+                columns: Vec::new(),
+            }],
+            previous: None,
+            next: None,
+        },
     );
     db.table_columns
         .insert(("fixture".into(), "people".into()), vec![]);
@@ -259,6 +267,10 @@ fn sidebar_visibility_preserves_loaded_catalog_expansion_and_zero_commands() {
         .database_ui
         .expanded_namespaces
         .insert("fixture".into());
+    h.state_mut()
+        .database_ui
+        .expanded_groups
+        .insert(("fixture".into(), CatalogGroup::Tables));
     h.state_mut()
         .database_ui
         .expanded_tables
@@ -281,7 +293,9 @@ fn sidebar_visibility_preserves_loaded_catalog_expansion_and_zero_commands() {
                 .contains(&("fixture".into(), "people".into()))
         );
         assert_eq!(
-            h.state().service.remote_db.namespace_objects["fixture"].len(),
+            h.state().service.remote_db.explorer_catalog[&("fixture".into(), CatalogGroup::Tables)]
+                .objects
+                .len(),
             1
         );
         assert!(
@@ -292,6 +306,46 @@ fn sidebar_visibility_preserves_loaded_catalog_expansion_and_zero_commands() {
                 .contains_key(&("fixture".into(), "people".into()))
         );
     }
+    assert_eq!(h.state().database_ui.catalog_commands, 0);
+}
+
+#[test]
+fn files_are_reached_by_scrolling_the_database_explorer() {
+    let (_dir, mut h) = harness();
+    let mut source = profile("scroll");
+    source.engine = Engine::Mysql;
+    let db = &mut h.state_mut().service.remote_db;
+    db.profiles = vec![source.clone()];
+    db.active = Some(source.clone());
+    db.namespaces = (0..42)
+        .map(|number| format!("schema_{number:02}"))
+        .collect();
+    db.namespaces_loaded = true;
+    h.run();
+
+    let source_before = h.get_by_label(&source.name).rect();
+    let pointer = h
+        .get_by_role_and_label(Role::TreeItem, "schema_06")
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(pointer));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0., -1600.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    h.run();
+
+    let files = h.get_by_label("Files").rect();
+    let explorer = h.get_by_label("Database Explorer").rect();
+    assert!(
+        files.top() > explorer.bottom() && files.bottom() < 780.,
+        "{files:?}"
+    );
+    assert!(files.left() >= source_before.left() - 6.);
+    assert!(h.state().service.remote_db.namespaces_loaded);
     assert_eq!(h.state().database_ui.catalog_commands, 0);
 }
 
@@ -330,10 +384,17 @@ fn real_mysql_sidebar_reopen_does_not_dispatch_catalog_queries() {
         h.state().service.remote_db.error
     );
     h.get_by_role_and_label(Role::TreeItem, "codisseu").click();
+    h.run();
+    assert!(h.state().service.remote_db.explorer_catalog.is_empty());
+    h.get_by_role_and_label(Role::TreeItem, CatalogGroup::Tables.label())
+        .click();
     settle(&mut h);
+    let group = ("codisseu".to_owned(), CatalogGroup::Tables);
     let initial_commands = h.state().database_ui.catalog_commands;
     let initial_namespaces = h.state().service.remote_db.namespaces.clone();
-    let initial_objects = h.state().service.remote_db.namespace_objects["codisseu"].len();
+    let initial_objects = h.state().service.remote_db.explorer_catalog[&group]
+        .objects
+        .len();
     let generation = h.state().service.remote_db.session_generation;
     for _ in 0..4 {
         h.get_by_label("Alternar painel Database").click();
@@ -343,7 +404,9 @@ fn real_mysql_sidebar_reopen_does_not_dispatch_catalog_queries() {
         assert_eq!(h.state().database_ui.catalog_commands, initial_commands);
         assert_eq!(h.state().service.remote_db.namespaces, initial_namespaces);
         assert_eq!(
-            h.state().service.remote_db.namespace_objects["codisseu"].len(),
+            h.state().service.remote_db.explorer_catalog[&group]
+                .objects
+                .len(),
             initial_objects
         );
         assert_eq!(h.state().service.remote_db.session_generation, generation);
@@ -472,7 +535,7 @@ fn mongo_options_select_apply_restore_without_connecting_and_keep_existing_engin
                 .save(PathBuf::from(out).join(format!("mongo-options-{scale}.png")))
                 .unwrap();
         }
-        h.get_by_label("Apply").click();
+        h.get_by_label("Save").click();
         settle(&mut h);
         assert_eq!(
             h.state()
@@ -551,7 +614,7 @@ fn imported_certificate_survives_missing_source_and_can_return_to_automatic() {
         h.state_mut().database_ui.dialog = true;
         h.state_mut().database_ui.ssl = true;
         h.run();
-        h.get_by_label("Apply").click();
+        h.get_by_label("Save").click();
         settle(&mut h);
         let saved = h
             .state()
@@ -580,7 +643,7 @@ fn imported_certificate_survives_missing_source_and_can_return_to_automatic() {
         }
         h.get_by_label("Automático").click();
         h.run();
-        h.get_by_label("Apply").click();
+        h.get_by_label("Save").click();
         settle(&mut h);
         let saved = h
             .state()

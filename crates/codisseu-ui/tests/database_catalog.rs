@@ -1,7 +1,7 @@
 //! Real worker-backed explorer hierarchy; no company database is contacted.
 use codisseu_core::{
     AppService, Command,
-    remote::{ConnectionConfig, Engine, RemoteCommand},
+    remote::{CatalogGroup, ConnectionConfig, Engine, RemoteCommand},
 };
 use codisseu_ui::CodisseuApp;
 use egui::{Key, accesskit::Role};
@@ -27,7 +27,7 @@ fn settle(ui: &mut Harness<'_, CodisseuApp>) {
 }
 #[test]
 #[ignore = "task-owned disposable MySQL; CODISSEU_SQL_WORKFLOW_MY_PORT"]
-fn namespace_explorer_loads_only_expanded_tables_and_columns_and_opens_saved_profile() {
+fn namespace_explorer_loads_only_expanded_groups_and_columns_and_opens_saved_profile() {
     let directory = tempfile::tempdir().unwrap();
     let mut service = AppService::new(directory.path().join("session.json"));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -70,23 +70,27 @@ fn namespace_explorer_loads_only_expanded_tables_and_columns_and_opens_saved_pro
         ui.state().service.remote_db.namespaces_loaded,
         "connect should fetch only namespace names once"
     );
-    assert!(ui.state().service.remote_db.namespace_objects.is_empty());
+    assert!(ui.state().service.remote_db.explorer_catalog.is_empty());
     assert!(ui.state().service.remote_db.table_columns.is_empty());
     ui.get_by_role_and_label(Role::TreeItem, "corrier").click();
+    settle(&mut ui);
+    assert!(ui.state().service.remote_db.explorer_catalog.is_empty());
+    ui.get_by_role_and_label(Role::TreeItem, CatalogGroup::Tables.label())
+        .click();
     settle(&mut ui);
     assert!(
         ui.state()
             .service
             .remote_db
-            .namespace_objects
-            .contains_key("corrier")
+            .explorer_catalog
+            .contains_key(&("corrier".into(), CatalogGroup::Tables))
     );
     assert!(
         !ui.state()
             .service
             .remote_db
-            .namespace_objects
-            .contains_key("corrier_fat")
+            .explorer_catalog
+            .contains_key(&("corrier_fat".into(), CatalogGroup::Tables))
     );
     assert!(ui.state().service.remote_db.table_columns.is_empty());
     ui.get_by_role_and_label(Role::TreeItem, "remetentes")

@@ -1,3 +1,17 @@
+# Codisseu 0.1.0-alpha.8 — Explorer de banco e arquivos
+
+O Database Explorer organiza as conexões em schemas e grupos de objetos com
+filtro e paginação. Abra tabelas ou views para ver os dados na grade. Collations
+e sessões usam os metadados disponíveis para a conexão atual. No MongoDB, a
+árvore mostra as coleções e views do database configurado.
+
+A mesma rolagem do painel direito leva a **Files**. A seção reúne arquivos do
+workspace, consoles por conexão, scratches e templates SQL. Os templates salvos
+podem gerar scratches no editor. Os arquivos gerenciados seguem o escopo do
+projeto e podem ser reabertos, renomeados ou excluídos pela interface.
+
+## Histórico da alpha.7
+
 # Codisseu 0.1.0-alpha.7 — conexões de banco de dados
 
 O painel Database recupera conexões e consoles entre uma pasta e o arquivo
