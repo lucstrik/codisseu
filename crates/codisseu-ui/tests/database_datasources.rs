@@ -187,7 +187,10 @@ fn datasource_test_closes_candidate_and_failed_connect_preserves_the_form() {
     capture(&mut ui, "datasource-test-success");
     assert_eq!(test.read_line(&mut String::new()).unwrap(), 0);
     assert!(ui.state().service.remote_db.active.is_none());
-    assert_eq!(ui.state().service.remote_db.profiles, [original.clone()]);
+    assert_eq!(
+        ui.state().service.remote_db.profiles.as_slice(),
+        std::slice::from_ref(&original)
+    );
     edit_name(&mut ui, "Another unsaved draft");
     assert!(!has_modal_feedback(
         &ui,
@@ -200,7 +203,10 @@ fn datasource_test_closes_candidate_and_failed_connect_preserves_the_form() {
     rejected_test.get_mut().write_all(b"ERROR\r\n").unwrap();
     settle(&mut ui);
     assert_modal_feedback(&ui, "Resposta Memcached inválida");
-    assert_eq!(ui.state().service.remote_db.profiles, [original.clone()]);
+    assert_eq!(
+        ui.state().service.remote_db.profiles.as_slice(),
+        std::slice::from_ref(&original)
+    );
 
     click(&mut ui, "Connect");
     let mut rejected = version_handshake(&fixture);
