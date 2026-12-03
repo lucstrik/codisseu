@@ -1,47 +1,37 @@
-//! Execution time occupies its own editor gutter lane, aligned to a source row.
+//! Measured execution time is drawn after the source text without changing layout.
 use super::{Tokens, color};
 
-const LANE_WIDTH: f32 = 74.;
-const MIN_LANE_WIDTH: f32 = 44.;
-const MIN_CODE_WIDTH: f32 = 64.;
-const HORIZONTAL_PADDING: f32 = 4.;
-
-pub(super) fn lane_width(editor_width: f32, base_gutter_width: f32) -> f32 {
-    let width = (editor_width - base_gutter_width - MIN_CODE_WIDTH).min(LANE_WIDTH);
-    if width >= MIN_LANE_WIDTH { width } else { 0. }
-}
+const TEXT_GAP: f32 = 10.;
 
 pub(super) fn paint(
     painter: &egui::Painter,
-    row: egui::Rect,
+    source_end: egui::Pos2,
+    row_height: f32,
     text: &str,
     tokens: &Tokens,
 ) -> Option<egui::Rect> {
+    let x = source_end.x + TEXT_GAP;
+    if x >= painter.clip_rect().right() {
+        return None;
+    }
+    let tint = color(tokens.muted);
+    let galley = painter.layout_no_wrap(
+        text.into(),
+        egui::FontId::proportional(tokens.editor_line_number_font_size),
+        tint,
+    );
+    let row = egui::Rect::from_min_size(
+        egui::pos2(x, source_end.y),
+        egui::vec2(galley.size().x, row_height),
+    );
     let target = row.intersect(painter.clip_rect());
     if !target.is_positive() {
         return None;
     }
-    let text_rect = row.shrink2(egui::vec2(HORIZONTAL_PADDING, 0.));
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = text_rect.width();
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.append(
-        text,
-        0.,
-        egui::TextFormat::simple(
-            egui::FontId::monospace(tokens.editor_line_number_font_size),
-            color(tokens.muted),
-        ),
-    );
-    let galley = painter.ctx().fonts_mut(|fonts| fonts.layout_job(job));
-    painter.with_clip_rect(text_rect.intersect(target)).galley(
-        egui::pos2(
-            text_rect.right() - galley.size().x,
-            row.center().y - galley.size().y / 2.,
-        ),
+    painter.galley(
+        egui::pos2(x, row.center().y - galley.size().y / 2.),
         galley,
-        color(tokens.muted),
+        tint,
     );
     Some(target)
 }
@@ -58,6 +48,37 @@ pub(super) fn accessible_label(
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &label));
 }
 
+pub(super) fn paint_check(
+    painter: &egui::Painter,
+    available: egui::Rect,
+    tokens: &Tokens,
+) -> Option<egui::Rect> {
+    let side = available.width().min(8.);
+    if side < 5. {
+        return None;
+    }
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(available.left(), available.center().y - side / 2.),
+        egui::vec2(side, side),
+    );
+    let target = rect.intersect(painter.clip_rect());
+    if !target.is_positive() {
+        return None;
+    }
+    let at = |x, y| rect.min + egui::vec2(x * side, y * side);
+    painter.add(egui::Shape::line(
+        vec![at(0.15, 0.52), at(0.40, 0.77), at(0.90, 0.24)],
+        egui::Stroke::new(1.5, color(tokens.editor_git_added)),
+    ));
+    Some(target)
+}
+
+pub(super) fn accessible_check(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, line: usize) {
+    let label = format!("Consulta concluída na linha {}", line + 1);
+    ui.interact(rect, id, egui::Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &label));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,14 +91,7 @@ mod tests {
     };
 
     #[test]
-    fn late_duration_does_not_move_the_gutter_or_claim_the_full_editor_width() {
-        assert_eq!(lane_width(650., 70.), 74.);
-        assert_eq!(lane_width(188., 70.), 54.);
-        assert_eq!(lane_width(160., 70.), 0.);
-    }
-
-    #[test]
-    fn query_timing_label_tracks_row_clipping_and_keeps_bounds_as_text_changes() {
+    fn measured_label_keeps_its_source_anchor_and_tracks_row_clipping() {
         for scale in [1., 1.25] {
             let mut harness = Harness::builder()
                 .with_size([360., 190.])
@@ -86,13 +100,10 @@ mod tests {
                     |ui, (text, row_top)| {
                         let clip =
                             egui::Rect::from_min_max(egui::pos2(30., 20.), egui::pos2(120., 90.));
-                        let row = egui::Rect::from_min_size(
-                            egui::pos2(36., *row_top),
-                            egui::vec2(lane_width(360., 70.), 22.),
-                        );
                         if let Some(rect) = paint(
                             &ui.painter().with_clip_rect(clip),
-                            row,
+                            egui::pos2(36., *row_top),
+                            22.,
                             text,
                             &Tokens::load(),
                         ) {
@@ -104,14 +115,15 @@ mod tests {
             harness.run();
             let label = harness.get_by_label("Tempo da consulta na linha 4: 0,1 s");
             let rect = label.rect();
-            *harness.state_mut() = ("120 ms", 44.);
+            assert_eq!(rect.left(), 36. + TEXT_GAP);
+            *harness.state_mut() = ("120.25 s", 44.);
             harness.run();
-            assert_eq!(
-                harness
-                    .get_by_label("Tempo da consulta na linha 4: 120 ms")
-                    .rect(),
-                rect,
-            );
+            let finished = harness
+                .get_by_label("Tempo da consulta na linha 4: 120.25 s")
+                .rect();
+            assert_eq!(finished.left_top(), rect.left_top());
+            assert!(finished.width() > rect.width());
+            assert!(finished.right() < 120.);
             *harness.state_mut() = ("120 ms", 8.);
             harness.run();
             let clipped = harness
@@ -129,10 +141,14 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_marker_matches_the_source_row_after_a_wrapped_comment() {
+    fn sqlite_marker_follows_the_last_fragment_without_moving_source_text() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("own.sql");
-        let source = format!("-- {}\nSELECT 42 AS answer;\n", "word ".repeat(80));
+        let source = format!(
+            "-- {}\nSELECT '{}' AS answer;\n",
+            "word ".repeat(80),
+            "word ".repeat(47)
+        );
         fs::write(&path, &source).unwrap();
         let database = folder.path().join("own.sqlite");
         rusqlite::Connection::open(&database).unwrap();
@@ -150,11 +166,20 @@ mod tests {
             .with_max_steps(100)
             .build_ui_state(|ui, app: &mut CodisseuApp| app.show(ui), app);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.state().service.is_busy() {
+        while harness.state().service.is_busy() || harness.state().editor_metrics().wrap_pending {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(2));
             harness.step();
         }
+        let before = harness
+            .state()
+            .editor_metrics()
+            .wrap_row_rects
+            .iter()
+            .filter(|row| row.source_line == 1)
+            .map(|row| (row.start_char, row.end_char, row.rect[0]))
+            .collect::<Vec<_>>();
+        assert!(before.len() > 1);
         let app = harness.state_mut();
         let document = app.service.active_document().unwrap();
         app.service
@@ -190,16 +215,32 @@ mod tests {
                 .count()
                 > 1
         );
-        let statement = metrics
+        let fragments: Vec<_> = metrics
             .wrap_row_rects
             .iter()
-            .find(|row| row.source_line == 1)
-            .unwrap();
+            .filter(|row| row.source_line == 1)
+            .collect();
+        assert_eq!(
+            fragments
+                .iter()
+                .map(|row| (row.start_char, row.end_char, row.rect[0]))
+                .collect::<Vec<_>>(),
+            before
+        );
+        let statement = fragments.last().unwrap();
         let badge = harness
             .get_by_label_contains("Tempo da consulta na linha 2:")
             .rect();
         assert!((badge.top() - statement.rect[1]).abs() < 1.);
         assert!((badge.bottom() - statement.rect[3]).abs() < 1.);
-        assert!(badge.width() >= MIN_LANE_WIDTH && badge.right() < statement.rect[0]);
+        assert!(badge.left() > statement.rect[0] + TEXT_GAP);
+        assert!(badge.width() > 0. && badge.width() < 70.);
+        let check = harness.get_by_label("Consulta concluída na linha 2").rect();
+        let first = fragments.first().unwrap();
+        assert!((check.center().y - (first.rect[1] + first.rect[3]) / 2.).abs() < 1.);
+        assert!(check.right() < first.rect[0] && check.width() <= 8.);
+        if let Some(path) = std::env::var_os("CODISSEU_QUERY_TIMING_RENDER") {
+            harness.render().unwrap().save(path).unwrap();
+        }
     }
 }

@@ -93,7 +93,7 @@ impl CodisseuApp {
         id: DocumentId,
         version: u64,
         ctx: &egui::Context,
-    ) -> Option<(usize, String)> {
+    ) -> Option<(usize, String, bool)> {
         let (origin, timing) = self.database_ui.query_timings.documents.get(&id)?;
         if origin.version != version {
             return None;
@@ -107,7 +107,11 @@ impl CodisseuApp {
             QueryTiming::Finished(ms) if *ms < 1000 => format!("{ms} ms"),
             QueryTiming::Finished(ms) => format!("{:.2} s", *ms as f64 / 1000.),
         };
-        Some((origin.line, label))
+        Some((
+            origin.line,
+            label,
+            matches!(timing, QueryTiming::Finished(_)),
+        ))
     }
 
     pub(super) fn query_execution_error(&self, ui: &mut egui::Ui, error: &str) {

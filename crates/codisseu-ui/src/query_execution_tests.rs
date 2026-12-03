@@ -70,11 +70,12 @@ fn capture(h: &mut Harness<'_, CodisseuApp>, name: &str) {
 }
 fn assert_timing(h: &Harness<'_, CodisseuApp>, line: usize) {
     let doc = h.state().service.active_document().unwrap();
-    let (actual_line, label) = h
+    let (actual_line, label, completed) = h
         .state()
         .query_timing_marker(doc.id, doc.version, &h.ctx)
         .unwrap();
     assert_eq!(actual_line, line);
+    assert!(completed);
     assert!(label.ends_with(" ms") || label.ends_with(" s"), "{label}");
     assert!(
         h.query_by_label(&format!("Tempo da consulta na linha {}: {label}", line + 1))
@@ -159,11 +160,12 @@ fn sqlite_query_timing_ignores_stale_completions_and_cancelled_queries() {
     settle(&mut h);
     h.state_mut().execute_sql();
     let doc = h.state().service.active_document().unwrap();
-    let (line, label) = h
+    let (line, label, completed) = h
         .state()
         .query_timing_marker(doc.id, doc.version, &h.ctx)
         .unwrap();
     assert_eq!(line, 1);
+    assert!(!completed);
     assert!(label.ends_with(" s…"));
 
     let (id, version) = (doc.id, doc.version);

@@ -98,6 +98,38 @@ fn counted_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
 }
 
 #[test]
+fn connection_progress_and_cancel_share_the_target_row() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_dir, mut h) = harness();
+    let mut qa = profile("QA");
+    qa.port = listener.local_addr().unwrap().port();
+    qa.timeout_secs = 10;
+    let dev = profile("DEV");
+    h.state_mut().service.remote_db.profiles = vec![dev.clone(), qa.clone()];
+    h.state_mut().connect_datasource(qa.clone());
+    h.step();
+    let row = h.get_by_label(&qa.name).rect();
+    let loading = h.get_by_label("Conectando · Fixture QA").rect();
+    let stop = h.get_by_label("Cancelar operação de Fixture QA").rect();
+    assert_eq!(row.center().y, loading.center().y);
+    assert_eq!(row.center().y, stop.center().y);
+    assert!(loading.right() < stop.left());
+    assert!(stop.right() <= row.right());
+    assert!(
+        h.query_by_label("Cancelar operação de Fixture DEV")
+            .is_none()
+    );
+    assert!(h.query_by_label("Cancelar operação").is_none());
+    h.get_by_label("Cancelar operação de Fixture QA").click();
+    settle(&mut h);
+    assert!(h.state().service.remote_db.active.is_none());
+    assert!(
+        h.query_by_label("Cancelar operação de Fixture QA")
+            .is_none()
+    );
+}
+
+#[test]
 fn context_menu_has_distinct_rows_and_properties_for_right_clicked_source() {
     let (_dir, mut h) = harness();
     let first = profile("one");

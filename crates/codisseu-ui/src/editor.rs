@@ -637,18 +637,12 @@ impl CodisseuApp {
         };
         // Reserve Git independently of the PHP/navigation and debug lanes.
         // Keeping the slot even with no changes avoids shifting code on stage.
-        let base_gutter_width = self.tokens.editor_git_lane_width
+        let gutter_width = self.tokens.editor_git_lane_width
             + navigation_width
             + blame_width
             + self.tokens.editor_gutter_width
             + (count.to_string().len().saturating_sub(2) as f32) * 7.;
         let timing_marker = self.query_timing_marker(id, doc.version, ui.ctx());
-        let timing_width = if timing_marker.is_some() {
-            query_timing::lane_width(all.width(), base_gutter_width)
-        } else {
-            0.
-        };
-        let gutter_width = base_gutter_width + timing_width;
         let code = egui::Rect::from_min_max(
             all.min + egui::vec2(gutter_width + 8., self.tokens.editor_top_padding),
             all.max - egui::vec2(0., self.tokens.editor_bottom_padding),
@@ -897,6 +891,7 @@ impl CodisseuApp {
         let mut breakpoint_targets = Vec::new();
         let mut authorship_targets = Vec::new();
         let mut timing_target = None;
+        let mut timing_check_target = None;
         let debug_source = matches!(
             extension.as_str(),
             "php"
@@ -1688,6 +1683,40 @@ impl CodisseuApp {
                         egui::pos2(origin.x, y),
                         viewport.min.x..viewport.max.x,
                     );
+                    let timing_rect = if doc.version == initial_version
+                        && view.composition.is_none()
+                        && inline_display.is_none()
+                        && let Some((marker_line, text, _)) = &timing_marker
+                        && *marker_line == line
+                        && let Some(x) = l.x(ui, &display_snapshot, &self.tokens, end - start)
+                        && let Some((local_x, end_row)) = soft_wrap::projected_position(
+                            &view.wrap,
+                            &view.fold,
+                            view.ghost.as_ref(),
+                            line,
+                            x,
+                            true,
+                        )
+                        && end_row == visual_row
+                    {
+                        let fold_gap = if view.fold.collapsed_at(line) {
+                            self.tokens.editor_font_size + 4.
+                        } else {
+                            0.
+                        };
+                        query_timing::paint(
+                            &row_painter,
+                            egui::pos2(origin.x + segment.x.start + local_x + fold_gap, row_y),
+                            line_height,
+                            text,
+                            &self.tokens,
+                        )
+                    } else {
+                        None
+                    };
+                    if timing_rect.is_some() {
+                        timing_target = timing_rect;
+                    }
                     if let Some(range) = &link
                         && range.start >= start
                         && range.end <= end
@@ -1800,7 +1829,8 @@ impl CodisseuApp {
                             let source_end_y = origin.y + end_row as f32 * line_height;
                             if !soft_wrap || end_row == visual_row {
                                 let at = egui::pos2(
-                                    source_end_x + self.tokens.git_authorship_gap,
+                                    timing_rect.map_or(source_end_x, |rect| rect.right())
+                                        + self.tokens.git_authorship_gap,
                                     source_end_y + line_height / 2.,
                                 );
                                 let galley = ui.fonts_mut(|fonts| {
@@ -1935,7 +1965,7 @@ impl CodisseuApp {
                             line_height,
                             &self.tokens,
                         );
-                        gutter_painter.text(
+                        let number = gutter_painter.text(
                             egui::pos2(
                                 all.left()
                                     + self.tokens.editor_line_number_offset
@@ -1951,28 +1981,18 @@ impl CodisseuApp {
                                 [75, 80, 89]
                             }),
                         );
-                        if timing_width > 0.
-                            && doc.version == initial_version
+                        if doc.version == initial_version
                             && view.composition.is_none()
                             && inline_display.is_none()
-                            && let Some((marker_line, text)) = &timing_marker
+                            && let Some((marker_line, _, true)) = &timing_marker
                             && *marker_line == line
                         {
-                            // The timing lane sits after the number/Git marks and
-                            // before the editor's fold, debug and authorship lanes.
-                            let right = code.left()
-                                - blame_width
-                                - self
-                                    .tokens
-                                    .editor_breakpoint_center_offset
-                                    .max(self.tokens.editor_fold_center_offset)
-                                - 11.;
-                            let row = egui::Rect::from_min_max(
-                                egui::pos2(right - timing_width, row_y),
-                                egui::pos2(right, row_y + line_height),
+                            let available = egui::Rect::from_min_max(
+                                egui::pos2(all.left() + 1., row_y),
+                                egui::pos2(number.left() - 2., row_y + line_height),
                             );
-                            timing_target =
-                                query_timing::paint(&gutter_painter, row, text, &self.tokens);
+                            timing_check_target =
+                                query_timing::paint_check(&gutter_painter, available, &self.tokens);
                         }
                     }
                 }
@@ -2080,13 +2100,21 @@ impl CodisseuApp {
                 );
                 view.stamp = Some((doc.version, selection));
             });
-        if let (Some(rect), Some((line, text))) = (timing_target, &timing_marker) {
+        if let (Some(rect), Some((line, text, _))) = (timing_target, &timing_marker) {
             query_timing::accessible_label(
                 ui,
                 egui::Id::unique(("codisseu.query-timing", view_id, id)),
                 rect,
                 *line,
                 text,
+            );
+        }
+        if let (Some(rect), Some((line, _, true))) = (timing_check_target, &timing_marker) {
+            query_timing::accessible_check(
+                ui,
+                egui::Id::unique(("codisseu.query-completed", view_id, id)),
+                rect,
+                *line,
             );
         }
         // The ScrollArea clips input to the code region. Gutter hit targets must

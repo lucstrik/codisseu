@@ -1,5 +1,6 @@
 //! Saved query catalog, available independently of a live datasource or workspace.
 use super::*;
+use crate::database_search::{DatabaseSearch, SearchTarget, name_matches};
 use codisseu_core::remote::{ConnectionConfig, DatabaseFileKind, RemoteCommand};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -146,13 +147,41 @@ fn toggle_database_folder(ui: &egui::Ui, row: &egui::Response, expanded: bool) -
         })
 }
 
+fn file_matches(path: &Path, needle: &str) -> bool {
+    path.file_name()
+        .is_some_and(|name| name_matches(&name.to_string_lossy(), needle))
+}
+
+fn loaded_project_matches(entries: &[codisseu_core::TreeEntry], needle: &str) -> BTreeSet<usize> {
+    let mut visible = BTreeSet::new();
+    let mut ancestors: Vec<(usize, usize, bool)> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        while ancestors
+            .last()
+            .is_some_and(|(_, depth, _)| entry.depth <= *depth)
+        {
+            ancestors.pop();
+        }
+        let matched = file_matches(&entry.path, needle)
+            || ancestors.last().is_some_and(|(_, _, matched)| *matched);
+        if matched {
+            visible.insert(index);
+            visible.extend(ancestors.iter().map(|(index, _, _)| *index));
+        }
+        if entry.is_dir {
+            ancestors.push((index, entry.depth, matched));
+        }
+    }
+    visible
+}
+
 fn database_folder(
     ui: &mut egui::Ui,
     tokens: &Tokens,
-    id: &str,
-    name: &str,
-    depth: usize,
+    (id, name, depth): (&str, &str, usize),
     expanded: &mut bool,
+    force_open: bool,
+    search: &mut DatabaseSearch,
 ) -> bool {
     let row = components::database_object_row(
         ui,
@@ -162,17 +191,18 @@ fn database_folder(
             detail: "",
             description: "",
             depth,
-            expanded: Some(*expanded),
+            expanded: Some(force_open || *expanded),
             selected: false,
             icon: Icon::Folder,
         },
         color(tokens.text),
         color(tokens.muted),
     );
-    if toggle_database_folder(ui, &row, *expanded) {
+    search.observe_focus(&row, SearchTarget::Files);
+    if !force_open && toggle_database_folder(ui, &row, *expanded) {
         *expanded = !*expanded;
     }
-    *expanded
+    force_open || *expanded
 }
 
 impl CodisseuApp {
@@ -250,63 +280,124 @@ impl CodisseuApp {
                 }
             });
         });
-        self.database_project_files(ui);
+        self.database_ui.search.field(
+            ui,
+            &SearchTarget::Files,
+            "Buscar em Files",
+            12.,
+            false,
+            !enabled,
+        );
+        let filter = self
+            .database_ui
+            .search
+            .query(&SearchTarget::Files)
+            .map(str::to_owned);
+        let needle = filter.as_deref();
+        let filtered = needle.is_some();
+        let projects = self.database_project_files(ui, needle);
         if let Some(error) = &self.service.remote_db.database_files_error {
             ui.label(RichText::new(error).color(color(self.tokens.error)));
         }
-        let section = database_folder(
-            ui,
-            &self.tokens,
-            "database.files.workbench",
-            "Scratches and Consoles",
-            0,
-            &mut self.query_library.scratches_and_consoles,
+        let workbench = ("database.files.workbench", "Scratches and Consoles", 0);
+        let consoles = ("database.files.consoles", "Database Consoles", 1);
+        let scratches = ("database.files.scratches", "Scratches", 1);
+        let extensions = ("database.files.extensions", "Extensions", 0);
+        let sql_tools = ("database.files.sql-tools", "Database Tools and SQL", 1);
+        let templates = ("database.files.templates", "SQL Templates", 2);
+        let scratch_files = self.filtered_database_files(
+            DatabaseFileKind::Scratch,
+            needle.filter(|needle| {
+                !name_matches(scratches.1, needle) && !name_matches(workbench.1, needle)
+            }),
         );
-        if section {
-            if database_folder(
+        let template_files = self.filtered_database_files(
+            DatabaseFileKind::Template,
+            needle.filter(|needle| {
+                ![extensions.1, sql_tools.1, templates.1]
+                    .iter()
+                    .any(|name| name_matches(name, needle))
+            }),
+        );
+        let console_groups = self.console_groups(needle.filter(|needle| {
+            !name_matches(consoles.1, needle) && !name_matches(workbench.1, needle)
+        }));
+        let show_consoles = !filtered || !console_groups.is_empty();
+        let show_scratches = !filtered || !scratch_files.is_empty();
+        let show_workbench = show_consoles || show_scratches;
+        if show_workbench
+            && database_folder(
                 ui,
                 &self.tokens,
-                "database.files.consoles",
-                "Database Consoles",
-                1,
-                &mut self.query_library.consoles,
-            ) {
-                self.saved_queries_tree(ui);
+                workbench,
+                &mut self.query_library.scratches_and_consoles,
+                filtered,
+                &mut self.database_ui.search,
+            )
+        {
+            if show_consoles
+                && database_folder(
+                    ui,
+                    &self.tokens,
+                    consoles,
+                    &mut self.query_library.consoles,
+                    filtered,
+                    &mut self.database_ui.search,
+                )
+            {
+                self.saved_queries_tree(ui, console_groups, filtered);
             }
-            if database_folder(
-                ui,
-                &self.tokens,
-                "database.files.scratches",
-                "Scratches",
-                1,
-                &mut self.query_library.scratches,
-            ) {
-                self.database_file_rows(ui, DatabaseFileKind::Scratch, 2);
+            if show_scratches
+                && database_folder(
+                    ui,
+                    &self.tokens,
+                    scratches,
+                    &mut self.query_library.scratches,
+                    filtered,
+                    &mut self.database_ui.search,
+                )
+            {
+                for path in scratch_files {
+                    self.database_file_row(ui, path, None, 2, true);
+                }
             }
         }
-        if database_folder(
-            ui,
-            &self.tokens,
-            "database.files.extensions",
-            "Extensions",
-            0,
-            &mut self.query_library.extensions,
-        ) && database_folder(
-            ui,
-            &self.tokens,
-            "database.files.sql-tools",
-            "Database Tools and SQL",
-            1,
-            &mut self.query_library.sql_tools,
-        ) && database_folder(
-            ui,
-            &self.tokens,
-            "database.files.templates",
-            "SQL Templates",
-            2,
-            &mut self.query_library.templates,
-        ) {
-            self.database_file_rows(ui, DatabaseFileKind::Template, 3);
+        let show_extensions = !filtered || !template_files.is_empty();
+        if show_extensions
+            && database_folder(
+                ui,
+                &self.tokens,
+                extensions,
+                &mut self.query_library.extensions,
+                filtered,
+                &mut self.database_ui.search,
+            )
+            && database_folder(
+                ui,
+                &self.tokens,
+                sql_tools,
+                &mut self.query_library.sql_tools,
+                filtered,
+                &mut self.database_ui.search,
+            )
+            && database_folder(
+                ui,
+                &self.tokens,
+                templates,
+                &mut self.query_library.templates,
+                filtered,
+                &mut self.database_ui.search,
+            )
+        {
+            for path in template_files {
+                self.database_file_row(ui, path, None, 3, true);
+            }
+        }
+        if filtered && !projects && !show_workbench && !show_extensions {
+            ui.horizontal(|ui| {
+                ui.add_space(12.);
+                ui.weak("Nenhum arquivo carregado corresponde à busca");
+            });
         }
     }
 
@@ -325,22 +416,25 @@ impl CodisseuApp {
         self.remote_send(RemoteCommand::CreateDatabaseFile(kind));
     }
 
-    fn database_file_rows(&mut self, ui: &mut egui::Ui, kind: DatabaseFileKind, depth: usize) {
-        let files: Vec<_> = self
-            .service
+    fn filtered_database_files(
+        &self,
+        kind: DatabaseFileKind,
+        needle: Option<&str>,
+    ) -> Vec<PathBuf> {
+        self.service
             .remote_db
             .database_files
             .iter()
-            .filter(|(_, entry)| **entry == kind)
+            .filter(|(path, entry)| {
+                **entry == kind && needle.is_none_or(|needle| file_matches(path, needle))
+            })
             .map(|(path, _)| path.clone())
-            .collect();
-        for path in files {
-            self.database_file_row(ui, path, None, depth, true);
-        }
+            .collect()
     }
 
-    fn database_project_files(&mut self, ui: &mut egui::Ui) {
+    fn database_project_files(&mut self, ui: &mut egui::Ui, needle: Option<&str>) -> bool {
         let declarative = self.service.workspace_file.is_some();
+        let mut any_visible = false;
         for root in self.service.workspace_roots() {
             let name = self
                 .service
@@ -352,9 +446,12 @@ impl CodisseuApp {
                         .to_string_lossy()
                         .into_owned()
                 });
-            self.database_project_folder(ui, &root, &name, 0);
-            if !self.query_library.expanded_project_paths.contains(&root) {
-                continue;
+            if needle.is_none() {
+                any_visible = true;
+                self.database_project_folder(ui, &root, &name, 0, false);
+                if !self.query_library.expanded_project_paths.contains(&root) {
+                    continue;
+                }
             }
             let entries = &self.service.entries;
             let (start, depth_offset) = if declarative {
@@ -368,23 +465,49 @@ impl CodisseuApp {
             } else {
                 (0, 1)
             };
-            let mut hidden_depth = None;
-            let mut visible = Vec::new();
-            for (index, entry) in entries.iter().enumerate().skip(start) {
-                if declarative && entry.depth == 0 {
-                    break;
-                }
-                if hidden_depth.is_some_and(|depth| entry.depth > depth) {
-                    continue;
-                }
-                visible.push(index);
-                hidden_depth = (entry.is_dir
-                    && !self
-                        .query_library
-                        .expanded_project_paths
-                        .contains(&entry.path))
-                .then_some(entry.depth);
+            let end = if declarative {
+                entries[start..]
+                    .iter()
+                    .position(|entry| entry.depth == 0)
+                    .map_or(entries.len(), |index| start + index)
+            } else {
+                entries.len()
+            };
+            let root_matches = needle.is_some_and(|needle| name_matches(&name, needle));
+            let searched = needle.map(|needle| {
+                loaded_project_matches(&entries[start..end], if root_matches { "" } else { needle })
+            });
+            if !root_matches && searched.as_ref().is_some_and(BTreeSet::is_empty) {
+                continue;
             }
+            if needle.is_some() {
+                any_visible = true;
+                self.database_project_folder(ui, &root, &name, 0, true);
+            }
+            let visible = if let Some(searched) = searched {
+                searched
+                    .into_iter()
+                    .map(|index| start + index)
+                    .collect::<Vec<_>>()
+            } else {
+                let mut hidden_depth = None;
+                self.service.entries[start..end]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| {
+                        if hidden_depth.is_some_and(|depth| entry.depth > depth) {
+                            return None;
+                        }
+                        hidden_depth = (entry.is_dir
+                            && !self
+                                .query_library
+                                .expanded_project_paths
+                                .contains(&entry.path))
+                        .then_some(entry.depth);
+                        Some(start + index)
+                    })
+                    .collect()
+            };
             // The shared outer scroller clips rows. Do not construct every widget
             // when an opened directory has thousands of immediate children.
             let height = 24. + ui.spacing().item_spacing.y;
@@ -404,13 +527,14 @@ impl CodisseuApp {
                         .file_name()
                         .unwrap_or(entry.path.as_os_str())
                         .to_string_lossy();
-                    self.database_project_folder(ui, &entry.path, &name, depth);
+                    self.database_project_folder(ui, &entry.path, &name, depth, needle.is_some());
                 } else {
                     self.database_file_row(ui, entry.path, None, depth, false);
                 }
             }
             ui.add_space((visible.len() - last) as f32 * height);
         }
+        any_visible
     }
 
     fn database_project_folder(
@@ -419,8 +543,9 @@ impl CodisseuApp {
         path: &Path,
         name: &str,
         depth: usize,
+        force_open: bool,
     ) {
-        let expanded = self.query_library.expanded_project_paths.contains(path);
+        let expanded = force_open || self.query_library.expanded_project_paths.contains(path);
         let row = components::database_object_row(
             ui,
             egui::Id::unique(("database.files.project-folder", path)),
@@ -437,7 +562,10 @@ impl CodisseuApp {
             color(self.tokens.muted),
         )
         .on_hover_text(path.display().to_string());
-        if toggle_database_folder(ui, &row, expanded) {
+        self.database_ui
+            .search
+            .observe_focus(&row, SearchTarget::Files);
+        if !force_open && toggle_database_folder(ui, &row, expanded) {
             if expanded {
                 self.query_library.expanded_project_paths.remove(path);
             } else {
@@ -454,7 +582,7 @@ impl CodisseuApp {
         }
     }
 
-    fn saved_queries_tree(&mut self, ui: &mut egui::Ui) {
+    fn console_groups(&self, needle: Option<&str>) -> Vec<(String, String, Vec<PathBuf>)> {
         let mut groups: BTreeMap<String, Vec<PathBuf>> = self
             .service
             .remote_db
@@ -467,12 +595,17 @@ impl CodisseuApp {
         }
         let mut groups: Vec<_> = groups
             .into_iter()
-            .map(|(id, files)| {
-                (
-                    query_source_caption(&self.service.remote_db, &id),
-                    id,
-                    files,
-                )
+            .filter_map(|(id, mut files)| {
+                let caption = query_source_caption(&self.service.remote_db, &id);
+                if let Some(needle) = needle
+                    && !name_matches(&caption, needle)
+                {
+                    files.retain(|path| file_matches(path, needle));
+                    if files.is_empty() {
+                        return None;
+                    }
+                }
+                Some((caption, id, files))
             })
             .collect();
         groups.sort_by(|a, b| {
@@ -480,8 +613,17 @@ impl CodisseuApp {
                 .cmp(&b.0.to_lowercase())
                 .then(a.1.cmp(&b.1))
         });
+        groups
+    }
+
+    fn saved_queries_tree(
+        &mut self,
+        ui: &mut egui::Ui,
+        groups: Vec<(String, String, Vec<PathBuf>)>,
+        filtered: bool,
+    ) {
         for (caption, id, mut files) in groups {
-            let expanded = !self.query_library.collapsed_sources.contains(&id);
+            let expanded = filtered || !self.query_library.collapsed_sources.contains(&id);
             let engine = self
                 .service
                 .remote_db
@@ -511,7 +653,10 @@ impl CodisseuApp {
                     format!("Consoles de {caption}"),
                 )
             });
-            if !files.is_empty() && toggle_database_folder(ui, &row, expanded) {
+            self.database_ui
+                .search
+                .observe_focus(&row, SearchTarget::Files);
+            if !filtered && !files.is_empty() && toggle_database_folder(ui, &row, expanded) {
                 if expanded {
                     self.query_library.collapsed_sources.insert(id.clone());
                 } else {
@@ -586,6 +731,9 @@ impl CodisseuApp {
         row.widget_info(|| {
             egui::WidgetInfo::labeled(egui::accesskit::Role::TreeItem, ui.is_enabled(), &label)
         });
+        self.database_ui
+            .search
+            .observe_focus(&row, SearchTarget::Files);
         if row.clicked() {
             row.request_focus();
         }
@@ -1277,10 +1425,10 @@ mod tests {
         settle(&mut h);
         let mut first = None;
         for name in [
-            "TotalExpress QA",
-            "TotalExpress PROD",
+            "ExampleGroup QA",
+            "ExampleGroup PROD",
             "Cache Redis",
-            "TotalExpress DEV",
+            "ExampleGroup DEV",
         ] {
             h.state_mut()
                 .service
@@ -1306,7 +1454,7 @@ mod tests {
         let button = egui::accesskit::Role::Button;
         let end = h.get_by_label("Mais ações do grupo").rect().left();
         let active = h
-            .get_by_role_and_label(button, "query-1 [TotalExpress DEV]")
+            .get_by_role_and_label(button, "query-1 [ExampleGroup DEV]")
             .rect();
         assert!(
             active.left() > 200. && active.right() <= end + 1.,
@@ -1322,7 +1470,7 @@ mod tests {
             .unwrap();
         settle(&mut h);
         let active = h
-            .get_by_role_and_label(button, "query-1 [TotalExpress QA]")
+            .get_by_role_and_label(button, "query-1 [ExampleGroup QA]")
             .rect();
         assert!(
             active.left() > 200. && active.right() <= end + 1.,

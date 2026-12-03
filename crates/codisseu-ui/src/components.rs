@@ -843,7 +843,9 @@ pub(super) fn tree_row(
         },
         None,
         selection_active,
+        0.,
     )
+    .0
 }
 
 pub(super) struct TreeObjectRow<'a> {
@@ -871,7 +873,9 @@ pub(super) fn database_object_row(
         row,
         Some((tint, key_tint, None)),
         false,
+        0.,
     )
+    .0
 }
 
 /// Query rows share the catalog geometry and use their owning source's motif.
@@ -893,7 +897,61 @@ pub(super) fn database_query_row(
         row,
         Some((tint, super::color(tokens.muted), engine)),
         false,
+        0.,
     )
+    .0
+}
+
+pub(super) fn database_source_row(
+    ui: &mut Ui,
+    id: egui::Id,
+    row: TreeObjectRow<'_>,
+    engine: codisseu_core::remote::Engine,
+    tokens: &super::Tokens,
+    progress: Option<&codisseu_core::remote::DatasourceProgress>,
+) -> (Response, bool) {
+    let name = row.name;
+    let (response, text_right) = tree_row_impl(
+        ui,
+        Some(id),
+        name,
+        row,
+        Some((
+            database_engine_tint(engine, tokens),
+            super::color(tokens.muted),
+            Some(engine),
+        )),
+        false,
+        progress.map_or(0., |p| if p.cancellable { 44. } else { 24. }),
+    );
+    let Some(progress) = progress.filter(|_| ui.is_rect_visible(response.rect)) else {
+        return (response, false);
+    };
+    let center_y = response.rect.center().y;
+    let indicator =
+        Rect::from_center_size(egui::pos2(text_right + 14., center_y), Vec2::splat(14.));
+    egui::Spinner::new()
+        .color(ui.visuals().weak_text_color())
+        .paint_at(ui, indicator);
+    let status = format!("{} · {name}", progress.label);
+    let loading = ui.interact(indicator, id.with("progress"), egui::Sense::hover());
+    loading.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, ui.is_enabled(), &status)
+    });
+    loading.on_hover_text(&status);
+    if !progress.cancellable {
+        return (response, false);
+    }
+    let rect = Rect::from_center_size(egui::pos2(text_right + 34., center_y), Vec2::splat(20.));
+    let stop = ui.interact(rect, id.with("stop"), egui::Sense::click());
+    let label = format!("Cancelar operação de {name}");
+    stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+    if stop.hovered() || stop.has_focus() {
+        ui.painter()
+            .rect_filled(rect, 3., ui.visuals().widgets.hovered.bg_fill);
+    }
+    paint_database_icon(ui, rect, Icon::Stop, ui.visuals().error_fg_color);
+    (response, stop.on_hover_text(label).clicked())
 }
 pub(super) fn database_engine_tint(
     engine: codisseu_core::remote::Engine,
@@ -916,7 +974,8 @@ fn tree_row_impl(
     row: TreeObjectRow<'_>,
     database_tints: Option<(Color32, Color32, Option<codisseu_core::remote::Engine>)>,
     selection_active: bool,
-) -> Response {
+    trailing_width: f32,
+) -> (Response, f32) {
     let font = egui::FontId::proportional(13.);
     let text =
         ui.painter()
@@ -930,7 +989,8 @@ fn tree_row_impl(
         8. + detail.size().x
     };
     let inset = if stable_id.is_none() { 24. } else { 12. };
-    let required_width = inset + row.depth as f32 * 16. + 34. + text.size().x + detail_width + 12.;
+    let content_width = inset + row.depth as f32 * 16. + 34. + text.size().x + detail_width;
+    let required_width = content_width + trailing_width + 12.;
     let size = egui::vec2(ui.available_width().max(required_width).max(100.), 24.);
     let response = if let Some(id) = stable_id {
         let (_, rect) = ui.allocate_space(size);
@@ -938,6 +998,7 @@ fn tree_row_impl(
     } else {
         ui.add_sized(size, egui::Button::new("").frame(false))
     };
+    let text_right = response.rect.left() + content_width;
     if stable_id.is_some() && response.has_focus() {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
@@ -977,7 +1038,7 @@ fn tree_row_impl(
         }
     });
     if !ui.is_rect_visible(response.rect) {
-        return response;
+        return (response, text_right);
     }
     if row.selected || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
@@ -1070,7 +1131,7 @@ fn tree_row_impl(
         ui.painter()
             .galley(detail_pos, detail, ui.visuals().weak_text_color());
     }
-    response
+    (response, text_right)
 }
 
 /// Database-only glyphs: 16 logical pixels and a thin 1.15px stroke. General IDE

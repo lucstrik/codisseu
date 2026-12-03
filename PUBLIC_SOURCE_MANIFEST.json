@@ -62,9 +62,9 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "722de8686713bba1d5981183fd7f17d639b13d2c0eff7a1c23b2238ed2b41101",
-      "source_sha256": "722de8686713bba1d5981183fd7f17d639b13d2c0eff7a1c23b2238ed2b41101",
-      "bytes": 7902,
+      "sha256": "8da22085d052152d7618930036ea92771fd2de2d6b44cb384147a7e934907d0c",
+      "source_sha256": "8da22085d052152d7618930036ea92771fd2de2d6b44cb384147a7e934907d0c",
+      "bytes": 7988,
       "mode": "0o644",
       "transformations": []
     },
@@ -2042,9 +2042,9 @@
     },
     {
       "path": "crates/codisseu-db/src/remote.rs",
-      "sha256": "0bd60b822f94441c074ab188cee4b001ce47312640fcad66a05a465cbdd51880",
-      "source_sha256": "0bd60b822f94441c074ab188cee4b001ce47312640fcad66a05a465cbdd51880",
-      "bytes": 116469,
+      "sha256": "4ab0554a27158f5e5b7e459f3f306562bda598cc80dd95f78de9fe161a5f555a",
+      "source_sha256": "4ab0554a27158f5e5b7e459f3f306562bda598cc80dd95f78de9fe161a5f555a",
+      "bytes": 122097,
       "mode": "0o644",
       "transformations": []
     },
@@ -5424,9 +5424,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/components.rs",
-      "sha256": "71302be7dbeb58f8a6964e8f44734e321cb701b1e2d053c5389bbdfcade0efed",
-      "source_sha256": "71302be7dbeb58f8a6964e8f44734e321cb701b1e2d053c5389bbdfcade0efed",
-      "bytes": 54004,
+      "sha256": "831f3712a63b0e7eac84fbdab78468abcafea4e90f16fff0865581255f936ede",
+      "source_sha256": "831f3712a63b0e7eac84fbdab78468abcafea4e90f16fff0865581255f936ede",
+      "bytes": 56230,
       "mode": "0o644",
       "transformations": []
     },
@@ -5496,17 +5496,17 @@
     },
     {
       "path": "crates/codisseu-ui/src/database.rs",
-      "sha256": "7959a9e15907c43d48b6c8fc0681ff8b8e192b8c390fae8b2a298905041f4aa5",
-      "source_sha256": "7959a9e15907c43d48b6c8fc0681ff8b8e192b8c390fae8b2a298905041f4aa5",
-      "bytes": 106438,
+      "sha256": "a1e7b8a5f90f6be084cac0be45f195db678b1f33c2e8067f57c262beb9c65c07",
+      "source_sha256": "a1e7b8a5f90f6be084cac0be45f195db678b1f33c2e8067f57c262beb9c65c07",
+      "bytes": 108145,
       "mode": "0o644",
       "transformations": []
     },
     {
       "path": "crates/codisseu-ui/src/database_catalog.rs",
-      "sha256": "8cf088cefdb3b0ed68ed800e8d035a9a45ffc206fe624c7c0beefd6a03c9a33a",
-      "source_sha256": "8cf088cefdb3b0ed68ed800e8d035a9a45ffc206fe624c7c0beefd6a03c9a33a",
-      "bytes": 21500,
+      "sha256": "2795f84b4015a6006b996171104974c4e9be6d093bab9504faa6cf07c47e5ef9",
+      "source_sha256": "2795f84b4015a6006b996171104974c4e9be6d093bab9504faa6cf07c47e5ef9",
+      "bytes": 26514,
       "mode": "0o644",
       "transformations": []
     },
@@ -5528,9 +5528,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/database_explorer_tests.rs",
-      "sha256": "9b269134083675f91aae3b5292c7796620548ba8aee00b825eb04a4c16ad3443",
-      "source_sha256": "9b269134083675f91aae3b5292c7796620548ba8aee00b825eb04a4c16ad3443",
-      "bytes": 22564,
+      "sha256": "cd8effd65b9757c1d1ca1f9d2b397cfb7148e69ea5d695c196d024451f8350e4",
+      "source_sha256": "cd8effd65b9757c1d1ca1f9d2b397cfb7148e69ea5d695c196d024451f8350e4",
+      "bytes": 23811,
       "mode": "0o644",
       "transformations": []
     },
@@ -5568,9 +5568,30 @@
     },
     {
       "path": "crates/codisseu-ui/src/database_queries.rs",
-      "sha256": "b0a4f59cc9adca00cf498dbc1213ef58c24825bcbd3ec152518d7ffca9a7d107",
-      "source_sha256": "b0a4f59cc9adca00cf498dbc1213ef58c24825bcbd3ec152518d7ffca9a7d107",
-      "bytes": 50392,
+      "sha256": "d2472f672b5e22fbc20bed76eb15cce8474fb1ee76c5aee532d6387451b7b76f",
+      "source_sha256": "2d427f8cd784b4a7e078e520cf7dcabb1b0677821351caef52e01902479d4f24",
+      "bytes": 56399,
+      "mode": "0o644",
+      "transformations": [
+        {
+          "kind": "replace-company-camel-name",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "path": "crates/codisseu-ui/src/database_search.rs",
+      "sha256": "bfa27e8cc8ea2f52257e9ea7537d8e0b309db2c517f1b9505a4dc3deff005a8e",
+      "source_sha256": "bfa27e8cc8ea2f52257e9ea7537d8e0b309db2c517f1b9505a4dc3deff005a8e",
+      "bytes": 11597,
+      "mode": "0o644",
+      "transformations": []
+    },
+    {
+      "path": "crates/codisseu-ui/src/database_search_tests.rs",
+      "sha256": "556b903fa5f6b3edaf20a3d8fc59d727107b329bbb390d59d768293c06682916",
+      "source_sha256": "556b903fa5f6b3edaf20a3d8fc59d727107b329bbb390d59d768293c06682916",
+      "bytes": 7008,
       "mode": "0o644",
       "transformations": []
     },
@@ -5744,9 +5765,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/editor.rs",
-      "sha256": "05fd691261b538eefb5a47d84cc128da671550590cc94784aaaf26090fc93a83",
-      "source_sha256": "05fd691261b538eefb5a47d84cc128da671550590cc94784aaaf26090fc93a83",
-      "bytes": 120066,
+      "sha256": "3f059af2d0ba5b99fb79e6824f657fe1f4180e0e93233e42436a2a54606e4ff8",
+      "source_sha256": "3f059af2d0ba5b99fb79e6824f657fe1f4180e0e93233e42436a2a54606e4ff8",
+      "bytes": 121287,
       "mode": "0o644",
       "transformations": []
     },
@@ -5904,9 +5925,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/editor/query_timing.rs",
-      "sha256": "8e857adf6a40740df2ea801a47f701537e57d11a44982227a14ba53e04df178b",
-      "source_sha256": "8e857adf6a40740df2ea801a47f701537e57d11a44982227a14ba53e04df178b",
-      "bytes": 7454,
+      "sha256": "d3c8f752a8468082c6c0667444d91929dc552cf9fb9fe4bc500194f3a0107d74",
+      "source_sha256": "d3c8f752a8468082c6c0667444d91929dc552cf9fb9fe4bc500194f3a0107d74",
+      "bytes": 8943,
       "mode": "0o644",
       "transformations": []
     },
@@ -6360,9 +6381,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/lib.rs",
-      "sha256": "b0a6a081802722ec77250438ec054ebee945e9ce6c44909f9468936b5763595d",
-      "source_sha256": "b0a6a081802722ec77250438ec054ebee945e9ce6c44909f9468936b5763595d",
-      "bytes": 116834,
+      "sha256": "5a9b34e08557bc7efc496befb1958289aee1b94f5712e82dc1628e1e4b5ef12c",
+      "source_sha256": "5a9b34e08557bc7efc496befb1958289aee1b94f5712e82dc1628e1e4b5ef12c",
+      "bytes": 116935,
       "mode": "0o644",
       "transformations": []
     },
@@ -6576,17 +6597,17 @@
     },
     {
       "path": "crates/codisseu-ui/src/query_execution.rs",
-      "sha256": "b244baeaf80fa707f8790cd7302a76626a8c9fa19c621a2f550b7ea03667755c",
-      "source_sha256": "b244baeaf80fa707f8790cd7302a76626a8c9fa19c621a2f550b7ea03667755c",
-      "bytes": 6087,
+      "sha256": "09522856e8a086ccabb7a97e63f29f9a2389fd5ae4e29dfed774702b16579b4e",
+      "source_sha256": "09522856e8a086ccabb7a97e63f29f9a2389fd5ae4e29dfed774702b16579b4e",
+      "bytes": 6184,
       "mode": "0o644",
       "transformations": []
     },
     {
       "path": "crates/codisseu-ui/src/query_execution_tests.rs",
-      "sha256": "6732fb9f388a6d1c6d94333bef631a65ea3430cbf2724ad9022544e9a563e215",
-      "source_sha256": "6732fb9f388a6d1c6d94333bef631a65ea3430cbf2724ad9022544e9a563e215",
-      "bytes": 29238,
+      "sha256": "3f2ef41644efe4b87ab458b755b963acb9bd8abf6c29c51c92a082677756d2a0",
+      "source_sha256": "3f2ef41644efe4b87ab458b755b963acb9bd8abf6c29c51c92a082677756d2a0",
+      "bytes": 29309,
       "mode": "0o644",
       "transformations": []
     },
@@ -7768,6 +7789,14 @@
       ]
     },
     {
+      "path": "docs/m4-database-explorer-polish-contract.md",
+      "sha256": "f6c082267a7b23e812af6b4a83f954a73bc183cc051cda9d583af19aaa8de7a1",
+      "source_sha256": "f6c082267a7b23e812af6b4a83f954a73bc183cc051cda9d583af19aaa8de7a1",
+      "bytes": 7760,
+      "mode": "0o644",
+      "transformations": []
+    },
+    {
       "path": "docs/m4-database-usage.md",
       "sha256": "06cd0e7c80d9dfa89d41a7e8b5e6e4037c2ba2e63e85de532475a618da8d7d37",
       "source_sha256": "cf662fb883ccd80c5b068910a29e44f897ff034a2d0dc15a41ed660f33858e56",
@@ -7955,11 +7984,16 @@
     },
     {
       "path": "docs/query-timing-contract.md",
-      "sha256": "bb5b7ca170b699a6ca665eba145cdbfe37f28a334e87fbc8973888f565cca169",
-      "source_sha256": "bb5b7ca170b699a6ca665eba145cdbfe37f28a334e87fbc8973888f565cca169",
-      "bytes": 2120,
+      "sha256": "addc13a1959d2bd10bd8397d670c1b640c819d0ace78bae06a5ca67ed665f57d",
+      "source_sha256": "17b380fb5e146fdf5ed1c366dbe9d8b256018007cb3747e62fdee8ab51bc17d8",
+      "bytes": 2260,
       "mode": "0o644",
-      "transformations": []
+      "transformations": [
+        {
+          "kind": "omit-local-reference-observation",
+          "count": 1
+        }
+      ]
     },
     {
       "path": "docs/quick-fixes-contract.md",
@@ -8008,9 +8042,9 @@
     },
     {
       "path": "docs/status.md",
-      "sha256": "d4f0723ee08e39107a066a83a79dbbd7dfb07a2ad863c08d8f636ef0e0184450",
+      "sha256": "65d4bd4418386405267c4e8ce64266b1ebf013ea4e58905bfb17216c0c5f7ce9",
       "source_sha256": null,
-      "bytes": 14975,
+      "bytes": 15185,
       "mode": "0o644",
       "transformations": [
         {

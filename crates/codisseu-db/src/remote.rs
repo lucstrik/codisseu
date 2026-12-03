@@ -418,6 +418,15 @@ pub fn restorable_project_console(
 ) -> bool {
     crate::remote_scope::restorable_console(anchor, project, path)
 }
+
+/// Progress belongs to the datasource targeted by the accepted command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatasourceProgress {
+    pub datasource_id: String,
+    pub label: &'static str,
+    pub cancellable: bool,
+}
+
 pub struct RemoteService {
     /// The accepted canonical project identity, independent of datasource IDs.
     project: Option<DatabaseProject>,
@@ -463,6 +472,7 @@ pub struct RemoteService {
     console_directory: PathBuf,
     database_files_directory: PathBuf,
     busy: bool,
+    datasource_progress: Option<DatasourceProgress>,
     loading_profiles: bool,
     project_pending: bool,
     project_load_error: Option<String>,
@@ -559,6 +569,7 @@ impl RemoteService {
             console_directory,
             database_files_directory: crate::database_files::root(&initial_path),
             busy: true,
+            datasource_progress: None,
             loading_profiles: true,
             project_pending: false,
             project_load_error: None,
@@ -574,6 +585,17 @@ impl RemoteService {
     }
     pub fn is_busy(&self) -> bool {
         self.busy || self.cancel_pending || self.project_pending
+    }
+    pub fn datasource_progress(&self) -> Option<DatasourceProgress> {
+        if !self.is_busy() {
+            return None;
+        }
+        let mut progress = self.datasource_progress.clone()?;
+        if self.cancel_pending {
+            progress.label = "Cancelando operação";
+            progress.cancellable = false;
+        }
+        Some(progress)
     }
     pub fn project(&self) -> Option<&DatabaseProject> {
         self.project.as_ref()
@@ -660,6 +682,7 @@ impl RemoteService {
     fn clear_project_metadata(&mut self) {
         self.project_pending = true;
         self.busy = true;
+        self.datasource_progress = None;
         self.active = None;
         self.profiles.clear();
         self.console_bindings.clear();
@@ -764,6 +787,49 @@ impl RemoteService {
                 self.database_files_error = Some(error);
             }
         }
+    }
+    fn progress_for(&self, command: &RemoteCommand) -> Option<DatasourceProgress> {
+        let (id, label, cancellable) = match command {
+            RemoteCommand::Connect { config, test, .. }
+            | RemoteCommand::ConnectRemembered { config, test, .. } => (
+                &config.id,
+                if *test {
+                    "Testando conexão"
+                } else {
+                    "Conectando"
+                },
+                true,
+            ),
+            RemoteCommand::Disconnect => (&self.active.as_ref()?.id, "Desconectando", false),
+            RemoteCommand::ExecuteConsole { datasource_id, .. }
+            | RemoteCommand::ExecuteBound { datasource_id, .. } => {
+                (datasource_id, "Executando consulta", true)
+            }
+            RemoteCommand::Execute(_) | RemoteCommand::ExecutePage(_) => {
+                (&self.active.as_ref()?.id, "Executando consulta", true)
+            }
+            _ if resumes_idle_session(command)
+                || matches!(
+                    command,
+                    RemoteCommand::PreviewImport(_)
+                        | RemoteCommand::PreviewNoSqlImport(_)
+                        | RemoteCommand::ApplyImport(_)
+                        | RemoteCommand::ApplyNoSqlImport(_)
+                        | RemoteCommand::Apply(_)
+                        | RemoteCommand::ApplyAndCommit(_)
+                        | RemoteCommand::Commit
+                        | RemoteCommand::Rollback
+                ) =>
+            {
+                (&self.active.as_ref()?.id, "Operação em andamento", true)
+            }
+            _ => return None,
+        };
+        Some(DatasourceProgress {
+            datasource_id: id.clone(),
+            label,
+            cancellable,
+        })
     }
     pub fn dispatch(&mut self, cmd: RemoteCommand) -> Result<(), String> {
         let saved = match &cmd {
@@ -975,6 +1041,7 @@ impl RemoteService {
             validate_catalog_name(&table.namespace)?;
             validate_catalog_name(&table.name)?;
         }
+        let datasource_progress = self.progress_for(&cmd);
         if matches!(
             cmd,
             RemoteCommand::Connect { .. } | RemoteCommand::ConnectRemembered { .. }
@@ -1007,6 +1074,7 @@ impl RemoteService {
             .try_send(Request::Command(Box::new(cmd)))
             .map_err(|_| "Worker indisponível")?;
         self.busy = true;
+        self.datasource_progress = datasource_progress;
         if renaming.is_some() {
             self.console_delete_pending = deleting;
             self.console_deleted = None;
@@ -1383,6 +1451,9 @@ impl RemoteService {
                     self.status = e;
                 }
             }
+        }
+        if !self.is_busy() {
+            self.datasource_progress = None;
         }
         changed
     }
@@ -2480,6 +2551,79 @@ pub(crate) fn validate_catalog_request(request: &CatalogRequest) -> Result<(), S
 #[cfg(test)]
 mod close_message_tests {
     use super::*;
+    #[test]
+    fn datasource_progress_follows_accepted_target_through_partial_acknowledgements() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = RemoteService::new(directory.path().join("profiles.json"));
+        let (requests, _queue) = mpsc::sync_channel(8);
+        let (events, receiver) = mpsc::sync_channel(8);
+        service.sender = Some(requests);
+        service.receiver = receiver;
+        service.loading_profiles = false;
+        service.busy = false;
+        let source = |id: &str| ConnectionConfig {
+            id: id.into(),
+            ..Default::default()
+        };
+        let (dev, qa) = (source("dev"), source("qa"));
+        service.profiles = vec![dev.clone(), qa.clone()];
+        service.active = Some(dev.clone());
+        service
+            .dispatch(RemoteCommand::ConnectRemembered {
+                config: qa.clone(),
+                password: String::new(),
+                test: false,
+            })
+            .unwrap();
+        let progress = || DatasourceProgress {
+            datasource_id: "qa".into(),
+            label: "Conectando",
+            cancellable: true,
+        };
+        assert_eq!(service.datasource_progress(), Some(progress()));
+        events
+            .send(Event::SessionClosed("Conexão anterior encerrada".into()))
+            .unwrap();
+        service.poll();
+        assert_eq!(service.datasource_progress(), Some(progress()));
+        events.send(Event::Connected(qa.clone())).unwrap();
+        service.poll();
+        assert!(service.datasource_progress().is_none());
+
+        service.dispatch(RemoteCommand::Disconnect).unwrap();
+        let progress = service.datasource_progress().unwrap();
+        assert_eq!(progress.datasource_id, "qa");
+        assert_eq!(progress.label, "Desconectando");
+        assert!(!progress.cancellable);
+        events
+            .send(Event::Disconnected("Desconectado".into()))
+            .unwrap();
+        service.poll();
+        assert!(service.datasource_progress().is_none());
+
+        service.active = Some(dev);
+        service
+            .dispatch(RemoteCommand::ExecuteConsole {
+                sql: "SELECT 1".into(),
+                datasource_id: "qa".into(),
+            })
+            .unwrap();
+        assert_eq!(service.datasource_progress().unwrap().datasource_id, "qa");
+        events.send(Event::ConnectedForQuery(qa)).unwrap();
+        service.poll();
+        assert_eq!(
+            service.datasource_progress().unwrap().label,
+            "Executando consulta"
+        );
+        service.dispatch(RemoteCommand::Cancel).unwrap();
+        let progress = service.datasource_progress().unwrap();
+        assert_eq!(progress.label, "Cancelando operação");
+        assert!(!progress.cancellable);
+        events.send(Event::CancelFinished).unwrap();
+        service.poll();
+        assert!(service.datasource_progress().is_none());
+    }
+
     #[test]
     fn session_closure_does_not_complete_a_pending_connection_test() {
         let directory = tempfile::tempdir().unwrap();

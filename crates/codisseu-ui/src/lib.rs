@@ -13,6 +13,7 @@ mod database_grid_filters;
 mod database_grid_tests;
 mod database_navigation;
 mod database_queries;
+mod database_search;
 mod database_selection;
 mod database_services;
 mod database_transfer;
@@ -1340,6 +1341,9 @@ impl CodisseuApp {
         {
             return;
         }
+        if self.database_search_shortcuts(ctx) {
+            return;
+        }
         if consume_exact(ctx, Modifiers::COMMAND, Key::F9) {
             if self.rust_build_enabled() {
                 self.open_cargo(codisseu_core::rust_project::CargoAction::Build);
@@ -1440,7 +1444,7 @@ impl CodisseuApp {
             return;
         }
         self.search_shortcuts(ctx);
-        let search_input = self.search_input_focused(ctx) || self.catalog_filter_focused(ctx);
+        let search_input = self.search_input_focused(ctx) || self.database_search_focused(ctx);
         let take = |modifiers, key| {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
         };
