@@ -7,9 +7,22 @@ impl AppService {
         if self.workspace_open_pending() || self.drawings.is_busy() {
             return changed;
         }
-        let project = self.workspace_path().map(PathBuf::from);
-        if self.drawings.project != project {
-            if let Err(error) = self.drawings.set_project(project, self.workspace_roots()) {
+        let roots_match = if self.workspace_file.is_some() {
+            self.drawings.matches_roots(
+                self.workspace_folders
+                    .iter()
+                    .filter(|folder| folder.available)
+                    .map(|folder| folder.path.as_path()),
+            )
+        } else {
+            self.drawings
+                .matches_roots(self.workspace.as_deref().into_iter())
+        };
+        if self.drawings.project.as_deref() != self.workspace_path() || !roots_match {
+            if let Err(error) = self.drawings.set_project(
+                self.workspace_path().map(PathBuf::from),
+                self.workspace_roots(),
+            ) {
                 self.last_error = Some(error);
             }
             return true;

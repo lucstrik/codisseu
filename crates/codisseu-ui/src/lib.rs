@@ -1196,6 +1196,9 @@ impl CodisseuApp {
         }
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.drawings_ui.is_naming() {
+            return;
+        }
         if self.project_search.open {
             self.project_search_shortcuts(ctx);
             return;
@@ -1692,7 +1695,7 @@ impl CodisseuApp {
         self.python_tick(&ctx);
         self.rust_features_tick(&ctx);
         self.api_tick(&ctx);
-        self.drawings_tick();
+        self.drawings_tick(&ctx);
         self.ai_tick(&ctx);
         self.poll_git_ui();
         self.git_insights_tick(&ctx);
@@ -2632,6 +2635,7 @@ impl CodisseuApp {
                 ctx.request_repaint();
             }
         }
+        self.drawings_name_dialog(ctx);
         self.unsaved_window(ctx);
     }
 

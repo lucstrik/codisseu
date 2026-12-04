@@ -2,17 +2,32 @@
 use super::*;
 use codisseu_core::{DocumentId, ViewId, drawings::is_drawing};
 use codisseu_draw::Scene;
+use egui::AtomExt;
 
 #[derive(Default)]
 pub(super) struct DrawingsUi {
     pub open: bool,
-    name: String,
+    new_drawing: Option<NewDrawing>,
     exit_requested: bool,
     exit_dispatching: bool,
     project: Option<PathBuf>,
     commands: std::collections::BTreeMap<(ViewId, DocumentId), Vec<&'static str>>,
     entries: std::collections::BTreeMap<(ViewId, DocumentId), DrawingView>,
 }
+struct NewDrawing {
+    path: String,
+    root: PathBuf,
+    focus: bool,
+    pending: bool,
+    error: Option<String>,
+}
+
+impl DrawingsUi {
+    pub(super) fn is_naming(&self) -> bool {
+        self.new_drawing.is_some()
+    }
+}
+
 struct DrawingView {
     version: u64,
     scene: Result<Scene, String>,
@@ -97,78 +112,328 @@ impl CodisseuApp {
             ctx.request_repaint();
         }
     }
-    pub(super) fn drawings_tick(&mut self) {
+    pub(super) fn drawings_tick(&mut self, ctx: &egui::Context) {
         if self.drawings_ui.project != self.service.workspace_path().map(PathBuf::from) {
             self.drawings_ui.project = self.service.workspace_path().map(PathBuf::from);
-            self.drawings_ui.name.clear();
+            self.drawings_ui.new_drawing = None;
             self.drawings_ui.entries.clear();
             self.drawings_ui.commands.clear();
         }
+        if self.service.drawings.is_scanning() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
     pub(super) fn drawings_panel(&mut self, ui: &mut egui::Ui) {
+        let has_project = self.service.workspace_path().is_some();
+        let busy = self.service.drawings.is_busy();
+        let can_create = !busy && !self.service.drawings.roots().is_empty();
+        let mut create = false;
         components::header(ui, self.tokens.tool_header_height, |ui| {
             ui.add_space(12.);
             ui.strong("Desenhos");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.add_space(8.);
+                let more = ui
+                    .add_enabled_ui(has_project, |ui| {
+                        components::icon_button(
+                            ui,
+                            Icon::MoreDots,
+                            "Mais ações de desenhos",
+                            false,
+                            26.,
+                        )
+                    })
+                    .inner;
+                create = ui
+                    .add_enabled_ui(can_create, |ui| {
+                        components::icon_button(ui, Icon::Add, "Novo desenho", false, 26.)
+                    })
+                    .inner
+                    .clicked();
+                egui::Popup::menu(&more).show(|ui| {
+                    self.tokens.menu_style(ui.style_mut(), false);
+                    if ui
+                        .add_enabled(can_create, egui::Button::new("Novo desenho com nome…"))
+                        .clicked()
+                        && let Some(root) = self.service.drawings.roots().first()
+                    {
+                        self.drawings_ui.new_drawing = Some(NewDrawing {
+                            path: String::new(),
+                            root: root.clone(),
+                            focus: true,
+                            pending: false,
+                            error: None,
+                        });
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Atualizar desenhos"))
+                        .clicked()
+                    {
+                        if let Err(error) = self.service.drawings.refresh() {
+                            self.service.drawings.error = Some(error);
+                        }
+                        ui.close();
+                    }
+                });
+            });
         });
-        egui::Frame::new().inner_margin(12.).show(ui, |ui| {
-            ui.weak("Excalidraw · arquivos do projeto");
-            ui.add_space(8.);
-            if self.service.workspace.is_none() {
-                ui.label("Abra um projeto para criar desenhos.");
+
+        let catalog = &self.service.drawings;
+        let paths = catalog.available_paths();
+        let active_view = self.service.active_view().unwrap_or(0);
+        let active = self.service.active_document().filter(|_| {
+            !self.api_ui.active_in_view(active_view)
+                && !self.browser_ui.active_in_view(active_view)
+                && !self.jira_active_in_view(active_view)
+        });
+        let mut open = None;
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(8, 8))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                if let Some(error) = &catalog.error {
+                    ui.add_space(4.);
+                    ui.colored_label(color(self.tokens.error), error);
+                    ui.add_space(4.);
+                }
+                if catalog.scan_incomplete() {
+                    ui.weak("A busca por desenhos foi parcial.");
+                }
+                if paths.is_empty() {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(4, 4))
+                        .show(ui, |ui| {
+                            if !has_project {
+                                ui.weak("Abra uma pasta ou workspace para criar desenhos.");
+                            } else if catalog.is_scanning() || busy {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.weak("Carregando desenhos…");
+                                });
+                            } else if catalog.roots().is_empty() {
+                                ui.weak("Este workspace não tem pastas disponíveis.");
+                            } else {
+                                ui.weak("Nenhum desenho neste projeto");
+                                ui.add_space(6.);
+                                let response = ui.add_enabled(
+                                    can_create,
+                                    self.tokens.dialog_button("Novo desenho", true),
+                                );
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::accesskit::Role::Button,
+                                        response.enabled(),
+                                        "Criar primeiro desenho",
+                                    )
+                                });
+                                create |= response.clicked();
+                            }
+                        });
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("drawings.catalog")
+                    .auto_shrink([false, false])
+                    .codisseu()
+                    .show_rows(ui, self.tokens.control_height, paths.len(), |ui, rows| {
+                        for path in &paths[rows] {
+                            let label = self.drawing_path_label(path);
+                            let filename = path.file_name().unwrap_or_default();
+                            let name = if path.extension().is_some_and(|extension| {
+                                extension.eq_ignore_ascii_case("excalidraw")
+                            }) {
+                                path.file_stem().unwrap_or(filename)
+                            } else {
+                                filename
+                            }
+                            .to_string_lossy();
+                            let folder = std::path::Path::new(&label)
+                                .parent()
+                                .filter(|parent| *parent != std::path::Path::new("drawings"))
+                                .map_or_else(
+                                    std::borrow::Cow::default,
+                                    std::path::Path::to_string_lossy,
+                                );
+                            let selected = active.is_some_and(|doc| doc.path == *path);
+                            let clicked = ui
+                                .push_id(path, |ui| {
+                                    let width = ui.available_width();
+                                    let icon =
+                                        egui::Atom::paint(egui::Vec2::splat(16.), |ui, args| {
+                                            components::paint_icon(
+                                                ui,
+                                                args.rect,
+                                                Icon::Drawing,
+                                                ui.visuals().text_color(),
+                                            );
+                                        });
+                                    let response = ui.add_sized(
+                                        [width, self.tokens.control_height],
+                                        egui::Button::selectable(
+                                            selected,
+                                            (
+                                                icon,
+                                                name.as_ref(),
+                                                RichText::new(folder.as_ref())
+                                                    .weak()
+                                                    .small()
+                                                    .atom_max_width(width / 4.),
+                                                egui::Atom::grow(),
+                                            ),
+                                        )
+                                        .gap(8.)
+                                        .truncate(),
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::accesskit::Role::Button,
+                                            response.enabled(),
+                                            selected,
+                                            format!("Abrir desenho {label}"),
+                                        )
+                                    });
+                                    response.on_hover_text(path.display().to_string()).clicked()
+                                })
+                                .inner;
+                            if clicked {
+                                open = Some(path.clone());
+                            }
+                        }
+                    });
+            });
+        if create && let Err(error) = self.service.drawings.create_default(None) {
+            self.service.drawings.error = Some(error);
+        }
+        if let Some(path) = open {
+            self.jira_deactivate_view(active_view);
+            self.browser_ui.deactivate(active_view);
+            self.api_ui.active = None;
+            self.send(Command::OpenFile(path));
+            self.focus_editor = true;
+        }
+    }
+
+    fn drawing_path_label(&self, path: &std::path::Path) -> String {
+        let roots = self.service.drawings.roots();
+        let Some((root, relative)) = roots
+            .iter()
+            .filter_map(|root| {
+                path.strip_prefix(root)
+                    .ok()
+                    .map(|relative| (root, relative))
+            })
+            .max_by_key(|(root, _)| root.as_os_str().len())
+        else {
+            return path.display().to_string();
+        };
+        if roots.len() == 1 {
+            return relative.display().to_string();
+        }
+        let folder = self
+            .service
+            .workspace_folder_name(root)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                root.file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+                    .into()
+            });
+        format!("{folder}/{}", relative.display())
+    }
+
+    pub(super) fn drawings_name_dialog(&mut self, ctx: &egui::Context) {
+        let Some(form) = &mut self.drawings_ui.new_drawing else {
+            return;
+        };
+        let roots = self.service.drawings.roots();
+        let busy = self.service.drawings.is_busy();
+        if form.pending && !busy {
+            form.pending = false;
+            if let Some(error) = &self.service.drawings.error {
+                form.error = Some(error.clone());
+                form.focus = true;
+            } else {
+                self.drawings_ui.new_drawing = None;
                 return;
             }
-            ui.label("Nome ou caminho relativo");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.drawings_ui.name)
-                    .hint_text("arquitetura ou docs/fluxo.excalidraw")
-                    .desired_width(f32::INFINITY),
-            ).widget_info(|| egui::WidgetInfo::labeled(
-                egui::accesskit::Role::TextInput, true, "Caminho do novo desenho",
-            ));
-            let busy = self.service.drawings.is_busy();
-            if ui.add_enabled(!busy && !self.drawings_ui.name.trim().is_empty(),
-                egui::Button::new("Criar desenho").min_size(egui::vec2(0., self.tokens.control_height)),
-            ).clicked() {
-                match self.service.drawings.create(self.drawings_ui.name.trim().to_owned()) {
-                    Ok(()) => self.drawings_ui.name.clear(),
-                    Err(error) => self.service.drawings.error = Some(error),
+        }
+        let mut submit = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("drawings.new"))
+            .frame(self.tokens.dialog_frame(ctx))
+            .show(ctx, |ui| {
+                self.tokens.dialog_header(ui, ctx, 360., "Novo desenho");
+                if form.pending {
+                    ui.disable();
                 }
-            }
-            if busy { ui.label("Atualizando desenhos…"); }
-            if let Some(error) = &self.service.drawings.error {
-                ui.colored_label(color(self.tokens.error), error);
-                if ui.add_enabled(!busy, egui::Button::new("Recarregar catálogo")).clicked() {
-                    let project = self.service.workspace_path().map(PathBuf::from);
-                    if let Err(error) = self.service.drawings.set_project(project, self.service.workspace_roots()) {
-                        self.service.drawings.error = Some(error);
-                    }
+                if roots.len() > 1 {
+                    let label = ui.label("Pasta do workspace");
+                    egui::ComboBox::from_id_salt("drawings.destination")
+                        .width(ui.available_width())
+                        .selected_text(form.root.display().to_string())
+                        .show_ui(ui, |ui| {
+                            for root in roots {
+                                ui.selectable_value(
+                                    &mut form.root,
+                                    root.clone(),
+                                    root.display().to_string(),
+                                );
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
                 }
-            }
-            ui.add_space(8.);
-            ui.separator();
-            let paths = self.service.drawings.paths.clone();
-            if paths.is_empty() && !busy {
-                ui.weak("Nenhum desenho neste projeto.");
-            }
-            egui::ScrollArea::vertical().id_salt("drawings.catalog").codisseu().show(ui, |ui| {
-                for path in paths {
-                    let roots = self.service.workspace_roots();
-                    let label = roots.iter()
-                        .find_map(|root| path.strip_prefix(root).ok())
-                        .unwrap_or(&path).display().to_string();
-                    let active = self.service.active_document().is_some_and(|d| d.path == path);
-                    if ui.selectable_label(active, label).on_hover_text(path.display().to_string()).clicked() {
-                        let view = self.service.active_view().unwrap_or(0);
-                        self.jira_deactivate_view(view);
-                        self.browser_ui.deactivate(view);
-                        self.api_ui.active = None;
-                        self.send(Command::OpenFile(path));
-                    }
+                ui.label("Nome ou caminho relativo");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut form.path)
+                        .hint_text("arquitetura ou docs/fluxo.excalidraw")
+                        .desired_width(f32::INFINITY)
+                        .min_size(egui::vec2(0., self.tokens.control_height)),
+                );
+                field.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::accesskit::Role::TextInput,
+                        true,
+                        "Caminho do novo desenho",
+                    )
+                });
+                if std::mem::take(&mut form.focus) {
+                    field.request_focus();
                 }
+                if let Some(error) = &form.error {
+                    ui.colored_label(color(self.tokens.error), error);
+                }
+                let can_submit = !busy && !form.path.trim().is_empty();
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(8.);
+                self.tokens.dialog_footer(ui, |ui| {
+                    submit = ui
+                        .add_enabled(can_submit, self.tokens.dialog_button("Criar desenho", true))
+                        .clicked()
+                        || (enter && can_submit);
+                    cancel = ui
+                        .add(self.tokens.dialog_button("Cancelar", false))
+                        .clicked();
+                });
             });
-            ui.add_space(8.);
-            ui.weak("Também abra .excalidraw pela árvore ou em Arquivo → Abrir. Os desenhos deste projeto são restaurados ao reabrir.");
-        });
+        if submit {
+            match self
+                .service
+                .drawings
+                .create_in(Some(form.root.clone()), form.path.trim().into())
+            {
+                Ok(()) => {
+                    form.pending = true;
+                    form.error = None;
+                }
+                Err(error) => form.error = Some(error),
+            }
+        } else if !form.pending && (cancel || modal.should_close()) {
+            self.drawings_ui.new_drawing = None;
+        }
     }
 
     pub(super) fn drawing_editor(&mut self, ui: &mut egui::Ui, view: ViewId) {

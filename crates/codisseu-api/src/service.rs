@@ -49,6 +49,7 @@ pub struct FailedSave {
 }
 #[derive(Clone, Debug)]
 struct ProfileBaseline {
+    owner: PathBuf,
     version: ProfileVersion,
     fingerprint: [u8; 32],
 }
@@ -114,6 +115,7 @@ enum Work {
     Switch {
         generation: u64,
         project: PathBuf,
+        companion: Option<PathBuf>,
         previous: Option<(PathBuf, ApiWorkspace)>,
     },
     Save {
@@ -164,15 +166,13 @@ fn save_project(
         if fingerprint == baseline.fingerprint {
             return Ok(());
         }
-        let version = storage.save_versioned(&project, &workspace, &baseline.version)?;
-        if let Some((owner, current)) = current.as_mut()
-            && owner == &project
+        let version = storage.save_versioned(&baseline.owner, &workspace, &baseline.version)?;
+        if let Some((_, current)) = current.as_mut()
+            && current.owner == baseline.owner
             && current.version == baseline.version
         {
-            *current = ProfileBaseline {
-                version,
-                fingerprint,
-            };
+            current.version = version;
+            current.fingerprint = fingerprint;
         }
         Ok(())
     })();
@@ -188,6 +188,7 @@ fn save_project(
 pub struct ApiService {
     pub workspace: ApiWorkspace,
     pub project: Option<PathBuf>,
+    companion: Option<PathBuf>,
     upload_root: Option<PathBuf>,
     pub error: Option<String>,
     pub loading: bool,
@@ -234,25 +235,27 @@ impl ApiService {
                         Work::Switch {
                             generation,
                             project,
+                            companion,
                             previous,
                         } => {
                             let had_previous = previous.is_some();
                             let error = previous.and_then(|(project, workspace)| {
                                 save_project(&storage, &mut baseline, project, workspace, None)
                             });
-                            let loaded = storage.load_versioned(&project).and_then(
-                                |(workspace, version)| {
+                            let loaded =
+                                storage.scope(project.clone(), companion).and_then(|owner| {
+                                    let (workspace, version) = storage.load_versioned(&owner)?;
                                     let fingerprint = snapshot_fingerprint(&workspace)?;
                                     baseline = Some((
                                         project,
                                         ProfileBaseline {
+                                            owner,
                                             version,
                                             fingerprint,
                                         },
                                     ));
                                     Ok(workspace)
-                                },
-                            );
+                                });
                             if loaded.is_err() {
                                 baseline = None;
                             }
@@ -287,6 +290,7 @@ impl ApiService {
         Self {
             workspace: ApiWorkspace::default(),
             project: None,
+            companion: None,
             upload_root: None,
             error,
             loading: false,
@@ -340,7 +344,19 @@ impl ApiService {
         project: PathBuf,
         upload_root: Option<PathBuf>,
     ) -> Result<(), String> {
-        if self.project.as_ref() == Some(&project) {
+        self.set_project_with_companion(project, upload_root, None)
+    }
+    /// The workspace loader may supply the validated matching folder or workspace file.
+    pub fn set_project_with_companion(
+        &mut self,
+        project: PathBuf,
+        upload_root: Option<PathBuf>,
+        companion: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if self.project.as_ref() == Some(&project)
+            && self.companion == companion
+            && (self.writable || self.loading)
+        {
             self.upload_root = upload_root;
             return Ok(());
         }
@@ -362,6 +378,7 @@ impl ApiService {
         self.enqueue(Work::Switch {
             generation,
             project: project.clone(),
+            companion: companion.clone(),
             previous,
         })?;
         if had_previous {
@@ -373,6 +390,7 @@ impl ApiService {
         self.client.clear_cookies();
         self.generation = generation;
         self.project = Some(project);
+        self.companion = companion;
         self.upload_root = upload_root;
         self.workspace = ApiWorkspace::default();
         self.responses.clear();
@@ -392,6 +410,7 @@ impl ApiService {
         self.stop_mock();
         self.generation = self.generation.wrapping_add(1);
         self.project = None;
+        self.companion = None;
         self.upload_root = None;
         self.workspace = ApiWorkspace::default();
         self.responses.clear();
@@ -402,6 +421,9 @@ impl ApiService {
         self.loading = false;
         self.client.clear_cookies();
         Ok(())
+    }
+    pub fn scope_revision(&self) -> u64 {
+        self.generation
     }
     pub fn can_save(&self) -> bool {
         self.writable && !self.loading && !self.shutdown
@@ -435,7 +457,10 @@ impl ApiService {
     }
     fn retain_failed_save(&mut self, failed: FailedSave) {
         self.failed_saves
-            .retain(|copy| copy.project != failed.project);
+            .retain(|copy| match (&copy.baseline, &failed.baseline) {
+                (Some(previous), Some(current)) => previous.owner != current.owner,
+                _ => copy.project != failed.project,
+            });
         self.failed_saves.push(failed);
     }
     pub fn retry_failed_saves(&mut self) -> Result<(), String> {
@@ -487,8 +512,9 @@ impl ApiService {
         request.upload_root = self.upload_root.clone();
         let name = request.name.clone();
         let method = request.method.clone();
+        let selected_environment = self.workspace.active_environment();
         let mut environment = Variables::new();
-        if let Some(env) = self.workspace.active_environment() {
+        if let Some(env) = selected_environment {
             merge_variables(&mut environment, &env.variables);
         }
         let mut collection_variables = Variables::new();
@@ -504,12 +530,22 @@ impl ApiService {
             }
         };
         merge_variables(&mut context.globals, &self.workspace.globals);
+        if scripts_enabled && let Some(env) = selected_environment {
+            context.vault.extend(
+                env.variables
+                    .iter()
+                    .filter(|row| {
+                        row.enabled && row.secret && !row.key.is_empty() && !row.value.is_empty()
+                    })
+                    .map(|row| (row.key.clone(), row.value.clone())),
+            );
+        }
         context.location = self.workspace.request_path(id);
         let job = self.client.start_for_workspace(
             request,
             environment,
             collection_variables,
-            self.workspace.active_environment().is_some(),
+            selected_environment.is_some(),
             scripts_enabled,
             context,
         )?;

@@ -24,6 +24,7 @@ impl CodisseuApp {
             return true;
         }
         if self.path_dialog.is_some()
+            || self.drawings_ui.is_naming()
             || self.preferences_dialog
             || self.git_ui.diff_open
             || self.database_ui.dialog

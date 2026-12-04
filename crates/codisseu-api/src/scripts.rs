@@ -82,6 +82,7 @@ pub(crate) fn run_script_scoped(
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ScriptContext {
     pub globals: Variables,
+    pub vault: Variables,
     pub locals: Variables,
     pub iteration_data: Variables,
     pub iteration: u32,
@@ -108,24 +109,45 @@ pub(crate) fn run_script_context(
     if script.len() > 64 * 1024 {
         return Err("Script exceeds 64 KiB".into());
     }
-    let data = serde_json::json!({"environment":environment,"collection":collection,"environment_available":environment_available,"context":context,"request":context.request,"response":response.map(|r|serde_json::json!({"code":r.status,"status":reqwest::StatusCode::from_u16(r.status).ok().and_then(|s|s.canonical_reason()).unwrap_or(""),"body":r.text(),"responseTime":r.elapsed_ms,"headers":r.headers}))});
+    let response = response.map(|response| {
+        let status = reqwest::StatusCode::from_u16(response.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or("");
+        serde_json::json!({
+            "code": response.status,
+            "status": status,
+            "body": response.text(),
+            "responseTime": response.elapsed_ms,
+            "headers": response.headers,
+        })
+    });
+    let data = serde_json::json!({
+        "environment": environment,
+        "collection": collection,
+        "environment_available": environment_available,
+        "context": context,
+        "request": context.request,
+        "response": response,
+    });
     let api = include_str!("script-api.js");
-    let program = format!(
-        r#"(() => {{ "use strict"; const data = {data};
+    let crypto = include_str!("script-crypto.js");
+    let adapter = format!(
+        r#""use strict"; const data = JSON.parse(dataJson);
 {api}
-try {{ (function() {{
-{script}
-}}).call(undefined); }} catch(error) {{ if(error!==skipSignal)throw error; }}
+{crypto}
+try {{ await execute(pm, console, TextEncoder, btoa, crypto); }} catch(error) {{ if(error!==skipSignal)throw error; }}
 return JSON.stringify({{environment_updates:updates,collection_updates:collection,environment_unsets:envUnset,collection_unsets:collUnset,global_updates:globalUpdates,global_unsets:globalUnset,locals:local,skipped,next_request_set:nextRequestSet,next_request:nextRequest,request_headers:request?headerRows:null,request_params:request?queryRows:null,request_method:request?.method??null,tests,logs}});
-}})()"#
+"#
     );
-    let input = serde_json::to_vec(&program).map_err(|_| "Could not prepare script")?;
+    let input = serde_json::to_vec(&(adapter, script, data.to_string()))
+        .map_err(|_| "Could not prepare script")?;
     if input.len() > 16 * 1024 * 1024 {
         return Err("Script context exceeds 16 MiB".into());
     }
     let temporary =
         tempfile::tempdir().map_err(|_| "Could not prepare script runtime directory")?;
-    let mut command = Command::new(codisseu_runtime::node()?);
+    let mut command = Command::new(codisseu_runtime::api_script_node()?);
     command
         .args([
             "--permission",

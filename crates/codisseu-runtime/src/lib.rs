@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -233,14 +234,64 @@ pub fn node() -> Result<PathBuf, String> {
     if let Some(resources) = discover()? {
         return resources.tool("node");
     }
-    let local =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools/node-v24.22.0-linux-x64/bin/node");
+    let local = development_node();
     Ok(if local.is_file() {
         local
     } else {
         PathBuf::from("node")
     })
 }
+
+fn development_node() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools/node-v24.22.0-linux-x64/bin/node")
+}
+
+/// API scripts can use the launch environment's Node when the core package
+/// ships without one. Other tools continue to require their managed runtimes.
+pub fn api_script_node() -> Result<PathBuf, String> {
+    let resources = discover()?;
+    let search_path = std::env::var_os("PATH");
+    resolve_api_script_node(resources.as_ref(), search_path.as_deref())
+}
+
+fn resolve_api_script_node(
+    resources: Option<&Resources>,
+    search_path: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    if let Some(resources) = resources {
+        if resources.manifest.tools.contains_key("node") {
+            return resources.tool("node");
+        }
+    } else {
+        let local = development_node();
+        if local.is_file() {
+            return Ok(local);
+        }
+    }
+
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    search_path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|directory| directory.is_absolute())
+        .find_map(|directory| {
+            let candidate = directory.join(name);
+            let metadata = candidate.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return None;
+                }
+            }
+            Some(candidate)
+        })
+        .ok_or_else(|| "API scripts require Node.js 22.13+ on the application's PATH".into())
+}
+
 /// Browser helper and CEF directory, resolved only by the browser worker.
 /// The desktop application never links libcef or searches the open project.
 pub fn browser_engine() -> Result<(PathBuf, PathBuf), String> {
@@ -512,6 +563,45 @@ mod tests {
         manifest.tools.insert("php".into(), "php".into());
         fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert!(Resources::open(temp.path()).is_err());
+    }
+    #[test]
+    fn api_scripts_prefer_managed_node_and_use_absolute_path_for_core() {
+        let installed = setup();
+        let system = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "node.exe" } else { "node" };
+        let system_node = system.path().join(name);
+        fs::write(&system_node, "fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&system_node, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let relative_path =
+            std::env::join_paths([Path::new("."), Path::new("node_modules/.bin")]).unwrap();
+        let search_path = std::env::join_paths(
+            std::env::split_paths(&relative_path).chain([system.path().to_owned()]),
+        )
+        .unwrap();
+
+        let resources = Resources::open(installed.path()).unwrap();
+        assert_eq!(
+            resolve_api_script_node(Some(&resources), Some(&search_path)).unwrap(),
+            resources.tool("node").unwrap()
+        );
+
+        fs::write(
+            installed.path().join(MANIFEST),
+            r#"{"schema_version":1,"tools":{},"providers":[]}"#,
+        )
+        .unwrap();
+        let core = Resources::open(installed.path()).unwrap();
+        assert_eq!(
+            resolve_api_script_node(Some(&core), Some(&search_path)).unwrap(),
+            system_node
+        );
+        assert!(resolve_api_script_node(Some(&core), Some(&relative_path)).is_err());
+        assert!(resolve_api_script_node(Some(&core), None).is_err());
+        assert!(core.tool("node").is_err());
     }
     #[test]
     fn python_fourth_provider_is_optional_confined_and_bounded() {

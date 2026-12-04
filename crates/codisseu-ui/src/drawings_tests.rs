@@ -10,7 +10,8 @@ fn settle(h: &mut H) {
     let mut idle = 0;
     while idle < 3 {
         h.step();
-        idle = if h.state().service.is_busy() {
+        let service = &h.state().service;
+        idle = if service.is_busy() || service.drawings.is_scanning() {
             0
         } else {
             idle + 1
@@ -43,11 +44,8 @@ fn fixture(scale: f32) -> (tempfile::TempDir, H) {
 }
 fn create(h: &mut H) {
     h.get_by_label("Desenhos · Excalidraw").click();
-    h.run();
-    h.get_by_label("Caminho do novo desenho").click();
-    h.event(egui::Event::Text("Arquitetura".into()));
-    h.run();
-    h.get_by_label("Criar desenho").click();
+    settle(h);
+    h.get_by_label("Criar primeiro desenho").click();
     settle(h);
     assert!(
         h.state().service.drawings.error.is_none(),
@@ -170,15 +168,74 @@ fn drawings_share_editor_with_api_tabs_without_overwriting_the_scene() {
         .new_request(&collection, "Health")
         .unwrap();
     h.state_mut()
-        .api_open_tab(api_client::ApiTab::Request(request));
+        .api_open_tab(api_client::ApiTab::Request(request.clone()));
     h.run();
     assert!(h.query_by_label("Send").is_some());
     assert!(h.query_by_label("Tela de desenho Excalidraw").is_none());
-    h.get_by_label("Arquitetura.excalidraw").click();
+    h.get_by_label("Abrir desenho drawings/Sem título.excalidraw")
+        .click();
     h.run();
     assert!(h.query_by_label("Tela de desenho Excalidraw").is_some());
     assert_eq!(scene(&h), original);
     assert_eq!(h.state().service.drawings.paths.len(), 1);
+
+    h.state_mut()
+        .api_open_tab(api_client::ApiTab::Request(request));
+    h.run();
+    h.get_by_label("Novo desenho").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Tela de desenho Excalidraw").is_some());
+    assert!(h.query_by_label("Send").is_none());
+    assert_eq!(h.state().service.drawings.paths.len(), 2);
+}
+
+#[test]
+fn drawings_panel_lists_existing_files_and_creates_through_header() {
+    let (temp, mut h) = fixture(1.25);
+    let root = temp.path().join("project");
+    let existing = root.join("overview.excalidraw.json");
+    fs::write(&existing, Scene::default().to_json().unwrap()).unwrap();
+    h.get_by_label("Desenhos · Excalidraw").click();
+    settle(&mut h);
+    assert!(
+        h.query_by_label("Abrir desenho overview.excalidraw.json")
+            .is_some()
+    );
+    let external = root.join("later.excalidraw");
+    fs::write(&external, Scene::default().to_json().unwrap()).unwrap();
+    h.get_by_label("Mais ações de desenhos").click();
+    h.run();
+    h.get_by_label("Atualizar desenhos").click();
+    settle(&mut h);
+    assert!(h.state().service.documents.is_empty());
+    assert!(h.query_by_label("Abrir desenho later.excalidraw").is_some());
+    h.get_by_label("Abrir desenho overview.excalidraw.json")
+        .click();
+    settle(&mut h);
+    assert_eq!(h.state().service.active_document().unwrap().path, existing);
+    h.get_by_label("Novo desenho").click();
+    settle(&mut h);
+    let first = root.join("drawings/Sem título.excalidraw");
+    assert_eq!(h.state().service.active_document().unwrap().path, first);
+    let bytes = fs::read(&first).unwrap();
+    h.get_by_label("Novo desenho").click();
+    settle(&mut h);
+    assert_eq!(
+        h.state().service.active_document().unwrap().path,
+        root.join("drawings/Sem título 2.excalidraw")
+    );
+    assert_eq!(fs::read(&first).unwrap(), bytes);
+
+    h.get_by_label("Mais ações de desenhos").click();
+    h.run();
+    h.get_by_label("Novo desenho com nome…").click();
+    h.run();
+    h.get_by_label("Caminho do novo desenho").click();
+    h.event(egui::Event::Text("docs/fluxo".into()));
+    h.run();
+    h.get_by_label("Criar desenho").click();
+    settle(&mut h);
+    assert!(root.join("docs/fluxo.excalidraw").is_file());
 }
 
 #[test]

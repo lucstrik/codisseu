@@ -450,7 +450,7 @@ fn scoped_script(script: &str) -> String {
     if script.trim().is_empty() {
         String::new()
     } else {
-        format!("(function() {{\n{script}\n}})();")
+        format!("await (async function() {{\n{script}\n}})();")
     }
 }
 

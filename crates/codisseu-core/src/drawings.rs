@@ -1,4 +1,5 @@
 //! Project-scoped drawing links. All filesystem work runs on a bounded worker.
+use crate::drawing_inventory::{DrawingInventory, KnownDrawings};
 use codisseu_draw::{DrawingDocument, Scene};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,7 @@ use std::{
 
 const MAX_PATHS: usize = 128;
 const MAX_METADATA: u64 = 1024 * 1024;
+const DEFAULT_DRAWING_NAME: &str = "Sem título";
 
 #[derive(Clone)]
 struct Context {
@@ -21,14 +23,25 @@ struct Context {
 
 enum Action {
     Load(Option<Context>),
+    Refresh(Context),
     Register(Context, PathBuf),
-    Create(Context, String),
+    Create {
+        context: Context,
+        root: Option<PathBuf>,
+        relative: Option<String>,
+    },
+}
+
+struct Registered {
+    paths: Vec<PathBuf>,
+    existing: Vec<PathBuf>,
 }
 
 struct Reply {
     generation: u64,
     context: Option<Context>,
-    paths: Option<Vec<PathBuf>>,
+    registered: Option<Registered>,
+    scan: bool,
     open: Vec<PathBuf>,
     error: Option<String>,
 }
@@ -39,6 +52,11 @@ pub struct DrawingCatalog {
     pub paths: Vec<PathBuf>,
     pub error: Option<String>,
     roots: Vec<PathBuf>,
+    requested_roots: Vec<PathBuf>,
+    inventory: DrawingInventory,
+    existing_registered: Vec<PathBuf>,
+    registered_revision: u64,
+    available: Vec<PathBuf>,
     open: Vec<PathBuf>,
     busy: bool,
     generation: u64,
@@ -63,6 +81,11 @@ impl DrawingCatalog {
             paths: vec![],
             error: None,
             roots: vec![],
+            requested_roots: vec![],
+            inventory: DrawingInventory::default(),
+            existing_registered: vec![],
+            registered_revision: 0,
+            available: vec![],
             open: vec![],
             busy: false,
             generation: 0,
@@ -75,7 +98,42 @@ impl DrawingCatalog {
         self.busy
     }
 
+    pub fn is_scanning(&self) -> bool {
+        self.inventory.is_scanning()
+    }
+
+    pub fn scan_incomplete(&self) -> bool {
+        self.inventory.incomplete
+    }
+
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Existing drawing files under the active roots, including registered files.
+    pub fn available_paths(&self) -> &[PathBuf] {
+        &self.available
+    }
+
     pub fn poll(&mut self) -> bool {
+        let inventory_changed = self.inventory.poll();
+        if let Some(confirmed) = self.inventory.confirmed_links.take()
+            && confirmed.revision == self.registered_revision
+        {
+            self.existing_registered = confirmed.paths;
+        }
+        let metadata_changed = self.poll_metadata();
+        if inventory_changed || metadata_changed {
+            self.available.clear();
+            self.available.extend_from_slice(&self.inventory.paths);
+            self.available.extend_from_slice(&self.existing_registered);
+            self.available.sort_unstable();
+            self.available.dedup();
+        }
+        inventory_changed || metadata_changed
+    }
+
+    fn poll_metadata(&mut self) -> bool {
         match self.receive.try_recv() {
             Ok(reply) => {
                 if reply.generation != self.generation {
@@ -86,8 +144,13 @@ impl DrawingCatalog {
                     self.project = Some(context.project);
                     self.roots = context.roots;
                 }
-                if let Some(paths) = reply.paths {
-                    self.paths = paths;
+                if let Some(registered) = reply.registered {
+                    self.paths = registered.paths;
+                    self.existing_registered = registered.existing;
+                    self.registered_revision = reply.generation;
+                }
+                if reply.scan {
+                    self.request_inventory();
                 }
                 self.open.extend(reply.open);
                 self.error = reply.error;
@@ -107,13 +170,46 @@ impl DrawingCatalog {
         project: Option<PathBuf>,
         roots: Vec<PathBuf>,
     ) -> Result<(), String> {
-        let context = project.clone().map(|project| Context { project, roots });
+        let context = project.clone().map(|project| Context {
+            project,
+            roots: roots.clone(),
+        });
         self.submit(Action::Load(context))?;
         self.project = project;
+        self.requested_roots = roots;
         self.paths.clear();
         self.roots.clear();
         self.open.clear();
+        self.inventory.clear();
+        self.existing_registered.clear();
+        self.available.clear();
         Ok(())
+    }
+
+    pub(super) fn matches_roots<'a>(&self, roots: impl Iterator<Item = &'a Path>) -> bool {
+        self.requested_roots.iter().map(PathBuf::as_path).eq(roots)
+    }
+
+    /// Reloads visibility and metadata without requesting tab restoration.
+    pub fn refresh(&mut self) -> Result<(), String> {
+        self.submit(Action::Refresh(self.context()?))
+    }
+
+    /// Update filesystem visibility as the panel opens, without occupying the write queue.
+    pub fn rescan(&mut self) {
+        if !self.inventory.is_scanning() {
+            self.request_inventory();
+        }
+    }
+
+    fn request_inventory(&mut self) {
+        self.inventory.request(
+            self.roots.clone(),
+            KnownDrawings {
+                revision: self.registered_revision,
+                paths: self.paths.clone(),
+            },
+        );
     }
 
     pub fn register(&mut self, path: PathBuf) -> Result<(), String> {
@@ -122,7 +218,28 @@ impl DrawingCatalog {
 
     /// A basename is placed in `drawings/`; an explicit relative path is kept.
     pub fn create(&mut self, relative_path: String) -> Result<(), String> {
-        self.submit(Action::Create(self.context()?, relative_path))
+        self.create_in(None, relative_path)
+    }
+
+    pub fn create_in(
+        &mut self,
+        root: Option<PathBuf>,
+        relative_path: String,
+    ) -> Result<(), String> {
+        self.submit(Action::Create {
+            context: self.context()?,
+            root,
+            relative: Some(relative_path),
+        })
+    }
+
+    /// Creates the next unused default drawing name in the chosen workspace folder.
+    pub fn create_default(&mut self, root: Option<PathBuf>) -> Result<(), String> {
+        self.submit(Action::Create {
+            context: self.context()?,
+            root,
+            relative: None,
+        })
     }
 
     pub fn take_open(&mut self) -> Vec<PathBuf> {
@@ -170,27 +287,30 @@ fn perform(directory: &Path, generation: u64, action: Action) -> Reply {
     let mut reply = Reply {
         generation,
         context: None,
-        paths: None,
+        registered: None,
+        scan: false,
         open: vec![],
         error: None,
     };
     let result = (|| {
         let context = match &action {
-            Action::Load(None) => {
-                reply.paths = Some(vec![]);
-                return Ok(());
-            }
+            Action::Load(None) => return Ok(()),
             Action::Load(Some(context))
+            | Action::Refresh(context)
             | Action::Register(context, _)
-            | Action::Create(context, _) => canonical_context(context)?,
+            | Action::Create { context, .. } => canonical_context(context)?,
         };
         let path = metadata_path(directory, &context.project);
         reply.context = Some(context.clone());
         match action {
-            Action::Load(_) => {
+            Action::Load(_) | Action::Refresh(_) => {
+                reply.scan = true;
                 let metadata = read_metadata(&path, &context)?.0;
-                reply.open = existing_paths(&metadata.paths)?;
-                reply.paths = Some(metadata.paths);
+                let registered = Registered::from_metadata(metadata, &context)?;
+                if matches!(action, Action::Load(_)) {
+                    reply.open = registered.existing.clone();
+                }
+                reply.registered = Some(registered);
             }
             Action::Register(_, drawing) => {
                 let drawing = existing_drawing(&drawing, &context)?;
@@ -203,17 +323,19 @@ fn perform(directory: &Path, generation: u64, action: Action) -> Reply {
                     metadata.paths.push(drawing);
                     persist_metadata(&path, &metadata, expected.as_deref())?;
                 }
-                reply.paths = Some(metadata.paths);
+                reply.registered = Some(Registered::from_metadata(metadata, &context)?);
             }
-            Action::Create(_, relative) => {
-                let root = context
-                    .roots
-                    .first()
-                    .ok_or("O projeto não possui uma pasta disponível para desenhos")?;
-                let relative = creation_relative(&relative)?;
+            Action::Create { root, relative, .. } => {
+                let root = creation_root(&context, root.as_deref())?;
+                let custom_name = relative.is_some();
+                let relative =
+                    creation_relative(relative.as_deref().unwrap_or(DEFAULT_DRAWING_NAME))?;
                 let _lock = lock_metadata(&path)?;
                 let (mut metadata, expected) = read_metadata(&path, &context)?;
-                let drawing = prepare_destination(root, &relative)?;
+                let mut drawing = prepare_destination(root, &relative)?;
+                if !custom_name {
+                    drawing = available_default_path(drawing)?;
+                }
                 if metadata.paths.len() >= MAX_PATHS && !metadata.paths.contains(&drawing) {
                     return Err("O projeto já possui 128 desenhos vinculados".into());
                 }
@@ -222,8 +344,9 @@ fn perform(directory: &Path, generation: u64, action: Action) -> Reply {
                     metadata.paths.push(drawing.clone());
                 }
                 reply.open.push(drawing);
-                reply.paths = Some(metadata.paths.clone());
-                persist_metadata(&path, &metadata, expected.as_deref()).map_err(|error| {
+                let persisted = persist_metadata(&path, &metadata, expected.as_deref());
+                reply.registered = Some(Registered::from_metadata(metadata, &context)?);
+                persisted.map_err(|error| {
                     format!("Desenho criado; falha ao salvar o vínculo com o projeto: {error}")
                 })?;
             }
@@ -232,6 +355,49 @@ fn perform(directory: &Path, generation: u64, action: Action) -> Reply {
     })();
     reply.error = result.err();
     reply
+}
+
+impl Registered {
+    fn from_metadata(metadata: Metadata, context: &Context) -> Result<Self, String> {
+        Ok(Self {
+            existing: existing_paths(&metadata.paths, context)?,
+            paths: metadata.paths,
+        })
+    }
+}
+
+fn creation_root<'a>(context: &'a Context, requested: Option<&Path>) -> Result<&'a Path, String> {
+    match requested {
+        Some(requested) => context
+            .roots
+            .iter()
+            .find(|root| root.as_path() == requested)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| "A pasta escolhida não pertence ao projeto atual".into()),
+        None => context
+            .roots
+            .first()
+            .map(PathBuf::as_path)
+            .ok_or_else(|| "O projeto não possui uma pasta disponível para desenhos".into()),
+    }
+}
+
+fn available_default_path(mut path: PathBuf) -> Result<PathBuf, String> {
+    for number in 1..=10_000 {
+        if number > 1 {
+            path.set_file_name(format!("{DEFAULT_DRAWING_NAME} {number}.excalidraw"));
+        }
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(path),
+            Err(error) => {
+                return Err(format!(
+                    "Não foi possível verificar o nome do desenho: {error}"
+                ));
+            }
+            Ok(_) => (),
+        }
+    }
+    Err("Não foi possível reservar um nome para o desenho".into())
 }
 
 fn canonical_context(context: &Context) -> Result<Context, String> {
@@ -299,15 +465,26 @@ fn creation_relative(value: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn checked_drawing(path: &Path, context: &Context) -> Result<(), String> {
-    if !path.is_absolute() || path.as_os_str().len() > 8192 || !is_drawing(path) {
+fn validate_link(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || path.as_os_str().len() > 8192
+        || !is_drawing(path)
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
         return Err("Vínculo de desenho inválido; catálogo preservado".into());
     }
-    let root = context
-        .roots
-        .iter()
-        .find(|root| path.starts_with(root))
-        .ok_or("Desenho fora das pastas do projeto")?;
+    Ok(())
+}
+
+fn drawing_root<'a>(path: &Path, roots: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    roots.iter().find(|root| path.starts_with(root))
+}
+
+pub(super) fn checked_drawing(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
+    validate_link(path)?;
+    let root = drawing_root(path, roots).ok_or("Desenho fora das pastas do projeto")?;
     let relative = path
         .strip_prefix(root)
         .map_err(|_| "Caminho de desenho inválido")?;
@@ -337,18 +514,21 @@ fn checked_drawing(path: &Path, context: &Context) -> Result<(), String> {
 }
 
 fn existing_drawing(path: &Path, context: &Context) -> Result<PathBuf, String> {
-    checked_drawing(path, context)?;
+    checked_drawing(path, &context.roots)?;
     let canonical = fs::canonicalize(path).map_err(|_| "Desenho indisponível")?;
-    checked_drawing(&canonical, context)?;
+    checked_drawing(&canonical, &context.roots)?;
     if !canonical.is_file() {
         return Err("Desenho deve ser um arquivo regular".into());
     }
     Ok(canonical)
 }
 
-fn existing_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn existing_paths(paths: &[PathBuf], context: &Context) -> Result<Vec<PathBuf>, String> {
     let mut existing = vec![];
     for path in paths {
+        if drawing_root(path, &context.roots).is_none() {
+            continue;
+        }
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
                 existing.push(path.clone())
@@ -437,7 +617,13 @@ fn read_metadata(path: &Path, context: &Context) -> Result<(Metadata, Option<Vec
     }
     let mut unique = HashSet::new();
     for drawing in &metadata.paths {
-        checked_drawing(drawing, context)?;
+        // A workspace can remove a root and add it back later. Keep its paths
+        // in the workspace's metadata without reading or opening them now.
+        if drawing_root(drawing, &context.roots).is_some() {
+            checked_drawing(drawing, &context.roots)?;
+        } else {
+            validate_link(drawing)?;
+        }
         if !unique.insert(drawing) {
             return Err("Catálogo contém desenhos repetidos; arquivo preservado".into());
         }
@@ -713,7 +899,11 @@ mod tests {
         let reply = perform(
             path.parent().unwrap(),
             1,
-            Action::Create(context, "blocked".into()),
+            Action::Create {
+                context,
+                root: None,
+                relative: Some("blocked".into()),
+            },
         );
         assert!(
             reply

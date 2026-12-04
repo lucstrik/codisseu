@@ -7,7 +7,7 @@
 <p align="center">Código, banco de dados, Git e IA. Tudo no mesmo lugar.</p>
 
 <p align="center">
-  <a href="https://github.com/lucstrik/codisseu/releases/download/v0.1.0-alpha.9/codisseu_0.1.0-alpha.9_amd64.deb">Baixar .deb para Linux</a> ·
+  <a href="https://github.com/lucstrik/codisseu/releases/download/v0.1.0-alpha.10/codisseu_0.1.0-alpha.10_amd64.deb">Baixar .deb para Linux</a> ·
   <a href="https://lucstrik.github.io/codisseu/">Site do projeto</a> ·
   <a href="#instalação">Como instalar</a> ·
   <a href="#o-que-você-vai-encontrar">Recursos</a> ·
@@ -29,14 +29,14 @@ linguagens do projeto. O foco agora é Linux.
 ## Instalação
 
 O pacote `.deb` é para **Linux x86_64 / amd64**. Baixe o arquivo
-`codisseu_0.1.0-alpha.9_amd64.deb` na página de
+`codisseu_0.1.0-alpha.10_amd64.deb` na página de
 [Releases](https://github.com/lucstrik/codisseu/releases), junto com o arquivo
 de checksums da mesma versão.
 
 Na pasta onde você baixou os arquivos, instale com:
 
 ```sh
-sudo apt install './codisseu_0.1.0-alpha.9_amd64.deb'
+sudo apt install './codisseu_0.1.0-alpha.10_amd64.deb'
 ```
 
 Depois, é só procurar **Codisseu** no menu de aplicativos. Pelo terminal:
@@ -112,11 +112,11 @@ O código também contém a integração de navegador com DevTools. O motor Chro
 é separado e **não acompanha este primeiro `.deb`**. Os guias explicam a preparação
 das integrações opcionais.
 
-No `.deb` desta alpha, **edição, desenhos Excalidraw, terminal, SQLite, cliente HTTP sem scripts, Git
+No `.deb` desta alpha, **edição, desenhos Excalidraw, terminal, SQLite, cliente HTTP, Git
 instalado e providers LSP configurados explicitamente** são o ponto de partida.
-Debug, scripts JavaScript do cliente HTTP, formatação PHP e as ferramentas Python
-privadas exigem motores adicionais que ainda não fazem parte desta distribuição
-pública. Instalar apenas PHP ou Node no sistema não habilita esses motores.
+Os scripts JavaScript do cliente HTTP usam Node.js 22.13 ou superior disponível
+no PATH. Depuração, formatação PHP e ferramentas Python podem exigir componentes
+adicionais. [Ferramentas opcionais](docs/optional-tools.md).
 
 <details>
 <summary><strong>Ver uma consulta SQLite no mesmo workspace</strong></summary>

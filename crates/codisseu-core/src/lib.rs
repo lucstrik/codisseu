@@ -10,6 +10,7 @@ mod database_consoles;
 mod debug_integration;
 pub mod docker;
 mod drawing_integration;
+mod drawing_inventory;
 pub mod drawings;
 mod editorconfig;
 mod encoding;
@@ -3144,20 +3145,8 @@ impl AppService {
                         self.db.dispatch(DbCommand::Disconnect)?;
                     }
                 }
-                let project_identity = workspace
-                    .file
-                    .clone()
-                    .unwrap_or_else(|| workspace.path.clone());
                 let database_change = self.prepare_database_scope(&workspace.database_project)?;
-                self.api.set_project_with_root(
-                    project_identity.clone(),
-                    workspace
-                        .folders
-                        .iter()
-                        .find(|f| f.available)
-                        .map(|f| f.path.clone())
-                        .or_else(|| workspace.file.is_none().then(|| workspace.path.clone())),
-                )?;
+                self.open_api_scope(&workspace)?;
                 self.remote_db.apply_project_change(database_change);
                 if self.workspace_path()
                     != Some(workspace.file.as_deref().unwrap_or(&workspace.path))
@@ -3246,22 +3235,10 @@ impl AppService {
             }
             Completed::Restored(restored) => {
                 if let Some(workspace) = &restored.workspace {
-                    let project_identity = workspace
-                        .file
-                        .clone()
-                        .unwrap_or_else(|| workspace.path.clone());
                     let database_change = self
                         .remote_db
                         .prepare_project_change(Some(workspace.database_project.clone()))?;
-                    self.api.set_project_with_root(
-                        project_identity.clone(),
-                        workspace
-                            .folders
-                            .iter()
-                            .find(|f| f.available)
-                            .map(|f| f.path.clone())
-                            .or_else(|| workspace.file.is_none().then(|| workspace.path.clone())),
-                    )?;
+                    self.open_api_scope(workspace)?;
                     self.remote_db.apply_project_change(database_change);
                 }
                 self.shell_layout = restored.shell_layout;
@@ -3300,6 +3277,21 @@ impl AppService {
             }
         }
         Ok(())
+    }
+
+    fn open_api_scope(&mut self, workspace: &Workspace) -> Result<(), String> {
+        let upload_root = workspace
+            .folders
+            .iter()
+            .find(|folder| folder.available)
+            .map(|folder| folder.path.clone())
+            .or_else(|| workspace.file.is_none().then(|| workspace.path.clone()));
+        let scope = &workspace.database_project;
+        self.api.set_project_with_companion(
+            scope.identity.clone(),
+            upload_root,
+            scope.companion.clone(),
+        )
     }
 }
 

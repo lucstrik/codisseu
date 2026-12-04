@@ -353,6 +353,9 @@ impl CodisseuApp {
                 {
                     self.show_project = !(self.show_project && self.drawings_ui.open);
                     self.drawings_ui.open = self.show_project;
+                    if self.drawings_ui.open {
+                        self.service.drawings.rescan();
+                    }
                     self.api_ui.open = false;
                     self.docker_ui.open = false;
                     self.git_ui.commit_open = false;

@@ -1,3 +1,31 @@
+# Codisseu 0.1.0-alpha.10
+
+## Painel Desenhos por projeto
+
+Abra **Desenhos** na barra lateral e use **+** para criar e abrir um arquivo
+Excalidraw na pasta `drawings/` do projeto. O painel reúne os desenhos da pasta
+ou do workspace aberto, incluindo arquivos que já estavam no disco. Selecione
+qualquer linha para abrir o desenho no editor.
+
+Use **⋯** para escolher o nome e o destino de um novo desenho ou atualizar a
+lista depois de adicionar um arquivo ao projeto.
+
+Consulte o [guia de Desenhos](excalidraw-usage.md) e o [guia de instalação
+Linux](install-linux.md).
+
+## Cliente HTTP
+
+Ao reabrir a pasta, as coleções e o ambiente selecionado retornam. O workspace
+correspondente pode usar o mesmo cadastro. Workspaces com dados próprios
+conservam seus registros. Importe coleções e ambientes Postman pelos tipos
+correspondentes e selecione o ambiente que será usado nas requisições.
+
+Scripts pre-request assíncronos podem assinar JWT HS256 com os valores secretos
+do ambiente selecionado. Use Node.js 22.13 ou superior disponível no PATH.
+[Guia do Cliente HTTP](api-client-usage.md).
+
+## Histórico da alpha.9
+
 # Codisseu 0.1.0-alpha.9 — tempo de consultas e busca no painel Database
 
 Execute a seleção ou a instrução sob o cursor pela barra do editor ou com

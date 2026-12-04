@@ -13,7 +13,11 @@ fn settle(service: &mut AppService) {
     let mut idle = 0;
     while idle < 3 {
         service.poll();
-        idle = if service.is_busy() { 0 } else { idle + 1 };
+        idle = if service.is_busy() || service.drawings.is_scanning() {
+            0
+        } else {
+            idle + 1
+        };
         assert!(
             Instant::now() < end,
             "drawing worker timed out: {} {:?}",
@@ -160,6 +164,171 @@ fn drawing_catalog_is_isolated_between_projects_and_restores_closed_tabs() {
 }
 
 #[test]
+fn drawing_inventory_discovers_files_under_each_root_and_refreshes_without_opening_tabs() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("A");
+    let b = temp.path().join("B");
+    let c = temp.path().join("C");
+    fs::create_dir_all(a.join("docs")).unwrap();
+    fs::create_dir_all(b.join("node_modules/library")).unwrap();
+    fs::create_dir(&c).unwrap();
+    let workspace = temp.path().join("Design.code-workspace");
+    fs::write(&workspace, r#"{"folders":[{"path":"A"},{"path":"B"}]}"#).unwrap();
+    let overview = a.join("docs/overview.excalidraw.json");
+    let architecture = b.join("Architecture.EXCALIDRAW");
+    let unrelated = c.join("external.excalidraw");
+    let dependency = b.join("node_modules/library/example.excalidraw");
+    for path in [&overview, &architecture, &unrelated, &dependency] {
+        fs::write(path, Scene::default().to_json().unwrap()).unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&c, a.join("shared")).unwrap();
+
+    let mut service = AppService::new(temp.path().join("profile/session.json"));
+    project(&mut service, &workspace);
+    assert_eq!(
+        service.drawings.available_paths(),
+        [overview.clone(), architecture.clone()]
+    );
+    assert!(service.drawings.paths.is_empty());
+    assert!(service.documents.is_empty());
+
+    for path in [&overview, &dependency] {
+        service.dispatch(Command::OpenFile(path.clone())).unwrap();
+        settle(&mut service);
+        let id = service.active_document().unwrap().id;
+        service
+            .dispatch(Command::Close { id, discard: false })
+            .unwrap();
+    }
+    let imported = b.join("new.excalidraw");
+    fs::write(&imported, Scene::default().to_json().unwrap()).unwrap();
+    fs::remove_file(architecture).unwrap();
+    service.drawings.refresh().unwrap();
+    settle(&mut service);
+    assert_eq!(
+        service.drawings.available_paths(),
+        [overview.clone(), imported.clone(), dependency.clone()]
+    );
+    assert!(service.documents.is_empty());
+
+    fs::remove_file(&overview).unwrap();
+    service.drawings.rescan();
+    settle(&mut service);
+    assert_eq!(
+        service.drawings.available_paths(),
+        [imported.clone(), dependency.clone()]
+    );
+    assert!(service.drawings.paths.contains(&overview));
+    assert!(service.documents.is_empty());
+
+    fs::remove_file(&dependency).unwrap();
+    service.drawings.rescan();
+    assert!(!service.drawings.is_busy());
+    service.drawings.create_default(None).unwrap();
+    settle(&mut service);
+    let created = a.join("drawings/Sem título.excalidraw");
+    assert_eq!(
+        service.drawings.available_paths(),
+        [created.clone(), imported]
+    );
+    assert!(service.drawings.paths.contains(&dependency));
+    assert_eq!(service.active_document().unwrap().path, created);
+
+    project(&mut service, &c);
+    assert_eq!(service.drawings.available_paths(), [unrelated]);
+    assert!(service.documents.is_empty());
+}
+
+#[test]
+fn quick_creation_chooses_unused_names_and_a_declared_workspace_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("A");
+    let b = temp.path().join("B");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir_all(b.join("drawings")).unwrap();
+    let workspace = temp.path().join("Design.code-workspace");
+    fs::write(&workspace, r#"{"folders":[{"path":"A"},{"path":"B"}]}"#).unwrap();
+    let old = b.join("drawings/Sem título.excalidraw");
+    fs::write(&old, "Preserve este arquivo").unwrap();
+
+    let mut service = AppService::new(temp.path().join("profile/session.json"));
+    project(&mut service, &workspace);
+    let primary = a.join("drawings/Sem título.excalidraw");
+    let second = b.join("drawings/Sem título 2.excalidraw");
+    let third = b.join("drawings/Sem título 3.excalidraw");
+    for (root, path) in [(None, &primary), (Some(&b), &second), (Some(&b), &third)] {
+        service.drawings.create_default(root.cloned()).unwrap();
+        settle(&mut service);
+        assert_eq!(service.drawings.error, None);
+        let document = service.active_document().unwrap();
+        assert_eq!(&document.path, path);
+        assert!(
+            Scene::from_json(document.text())
+                .unwrap()
+                .elements
+                .is_empty()
+        );
+        assert!(service.drawings.available_paths().contains(path));
+    }
+    let named = a.join("docs/fluxo.excalidraw.json");
+    service
+        .drawings
+        .create_in(Some(a), "docs/fluxo.excalidraw.json".into())
+        .unwrap();
+    settle(&mut service);
+    assert_eq!(service.active_document().unwrap().path, named);
+    assert_eq!(fs::read_to_string(&old).unwrap(), "Preserve este arquivo");
+
+    service
+        .drawings
+        .create_default(Some(temp.path().into()))
+        .unwrap();
+    settle(&mut service);
+    assert!(service.drawings.error.is_some());
+    assert!(!temp.path().join("drawings").exists());
+}
+
+#[test]
+fn removing_a_workspace_root_keeps_its_links_inactive_until_it_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("A");
+    let b = temp.path().join("B");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let workspace = temp.path().join("Design.code-workspace");
+    let both = r#"{"folders":[{"path":"A"},{"path":"B"}]}"#;
+    fs::write(&workspace, both).unwrap();
+    let mut service = AppService::new(temp.path().join("profile/session.json"));
+    project(&mut service, &workspace);
+    let id = create(&mut service, "fluxo");
+    let former = service.active_document().unwrap().path.clone();
+    service
+        .dispatch(Command::Close { id, discard: false })
+        .unwrap();
+
+    fs::write(&workspace, r#"{"folders":[{"path":"B"}]}"#).unwrap();
+    project(&mut service, &workspace);
+    assert_eq!(service.drawings.roots(), [b.clone()]);
+    assert!(service.drawings.available_paths().is_empty());
+    assert!(service.documents.is_empty());
+    let id = create(&mut service, "novo");
+    let current = b.join("drawings/novo.excalidraw");
+    assert_eq!(service.drawings.available_paths(), [current.clone()]);
+    service
+        .dispatch(Command::Close { id, discard: false })
+        .unwrap();
+
+    fs::write(&workspace, both).unwrap();
+    project(&mut service, &workspace);
+    assert_eq!(
+        service.drawings.available_paths(),
+        [former.clone(), current]
+    );
+    assert!(service.documents.iter().any(|doc| doc.path == former));
+}
+
+#[test]
 fn workspace_file_identity_keeps_drawing_links_separate_with_shared_roots() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("src");
@@ -179,6 +348,7 @@ fn workspace_file_identity_keeps_drawing_links_separate_with_shared_roots() {
         .unwrap();
     project(&mut service, &b);
     assert!(service.drawings.paths.is_empty());
+    assert_eq!(service.drawings.available_paths(), [drawing.clone()]);
     assert!(service.documents.is_empty());
     project(&mut service, &a);
     assert_eq!(service.active_document().unwrap().path, drawing);

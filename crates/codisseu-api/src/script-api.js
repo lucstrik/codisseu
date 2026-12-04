@@ -1,9 +1,18 @@
-// Independent synchronous compatibility layer, constructed entirely inside the VM.
+// Independent compatibility layer, constructed entirely inside the VM.
 const env=Object.assign(Object.create(null),data.environment);
 const coll=Object.assign(Object.create(null),data.collection);
 const glob=Object.assign(Object.create(null),data.context.globals);
 const local=Object.assign(Object.create(null),data.context.locals);
 const iterationData=Object.assign(Object.create(null),data.context.iteration_data);
+const vaultValues=Object.assign(Object.create(null),data.context.vault);
+const vault=Object.freeze({get:async key=>vaultValues[String(key)]});
+const secretValues=[...new Set(Object.values(vaultValues).flatMap(value=>[
+  value, JSON.stringify(value).slice(1,-1),
+]))].filter(Boolean).sort((a,b)=>b.length-a.length);
+const maskSecrets=value=>{
+  for(const secret of secretValues)value=value.replaceAll(secret,'[redacted]');
+  return value;
+};
 const updates=Object.create(null),collection=Object.create(null),globalUpdates=Object.create(null);
 const envUnset=[],collUnset=[],globalUnset=[],tests=[],logs=[];
 const write=(target,scope,unsets,k,v)=>{
@@ -67,6 +76,37 @@ const responseHeaders=data.response?.headers||[];
 const response=data.response?Object.freeze({code:data.response.code,status:data.response.status,responseTime:data.response.responseTime,size:()=>data.response.body.length,json:()=>JSON.parse(data.response.body),text:()=>data.response.body,headers:list(responseHeaders,true,false),to:{have:{status:n=>expect(data.response.code).equal(n),header:(k,v)=>{expect(responseHeaders.some(h=>h.key.toLowerCase()===String(k).toLowerCase()&&(v===undefined||h.value===v))).true;},body:value=>expect(data.response.body).equal(value),jsonBody:value=>value===undefined?JSON.parse(data.response.body):expect(JSON.parse(data.response.body)).eql(value)},be:{get json(){JSON.parse(data.response.body);expect(responseHeaders.some(h=>h.key.toLowerCase()==='content-type'&&/[/+]json(?:;|$)/i.test(h.value))).true;return true;},get ok(){expect(data.response.code).within(200,299);return true;}}}}):undefined;
 const location=[...data.context.location];Object.defineProperty(location,'current',{value:location.at(-1)});
 let nextRequestSet=false,nextRequest=null,skipped=false;const skipSignal=Object.freeze({});
-const pm=Object.freeze({environment,collectionVariables,globals,variables,iterationData:iteration,request,response,expect,info:Object.freeze({requestId:data.request?.id,requestName:data.request?.name,eventName:data.response?'test':'prerequest',iteration:data.context.iteration,iterationCount:data.context.iteration_count}),execution:Object.freeze({location,skipRequest:()=>{if(data.response)throw Error('skipRequest is pre-request only');skipped=true;tests.length=0;throw skipSignal;},setNextRequest:value=>{if(value!==null&&typeof value!=='string')throw Error('Next request must be name, ID or null');nextRequestSet=true;nextRequest=value;}}),test:(name,fn)=>{if(tests.length>=256)throw Error('Test limit');try{const returned=fn();if(returned&&typeof returned.then==='function')throw Error('Async tests unsupported');tests.push({name:String(name).slice(0,256),passed:true,error:null});}catch{tests.push({name:String(name).slice(0,256),passed:false,error:'Assertion failed'});}}});
-const log=(...values)=>{if(logs.length<128)logs.push(values.map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' ').slice(0,2048));};
+const pm=Object.freeze({
+  environment,collectionVariables,globals,variables,vault,iterationData:iteration,request,response,expect,
+  info:Object.freeze({
+    requestId:data.request?.id,requestName:data.request?.name,eventName:data.response?'test':'prerequest',
+    iteration:data.context.iteration,iterationCount:data.context.iteration_count,
+  }),
+  execution:Object.freeze({
+    location,
+    skipRequest:()=>{
+      if(data.response)throw Error('skipRequest is pre-request only');
+      skipped=true;
+      tests.length=0;
+      throw skipSignal;
+    },
+    setNextRequest:value=>{
+      if(value!==null&&typeof value!=='string')throw Error('Next request must be name, ID or null');
+      nextRequestSet=true;
+      nextRequest=value;
+    },
+  }),
+  test:(name,fn)=>{
+    if(tests.length>=256)throw Error('Test limit');
+    const label=maskSecrets(String(name)).slice(0,256);
+    try{
+      const returned=fn();
+      if(returned&&typeof returned.then==='function')throw Error('Async tests unsupported');
+      tests.push({name:label,passed:true,error:null});
+    }catch{
+      tests.push({name:label,passed:false,error:'Assertion failed'});
+    }
+  },
+});
+const log=(...values)=>{if(logs.length<128)logs.push(maskSecrets(values.map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' ')).slice(0,2048));};
 const console=Object.freeze({log,warn:log,error:log,info:log,debug:log});

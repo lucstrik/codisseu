@@ -628,6 +628,9 @@ impl CodisseuApp {
         }
     }
     pub(super) fn api_import_text(&mut self, kind: usize, text: &str) -> Result<ApiTab, String> {
+        if !self.service.api.can_save() {
+            return Err("Abra um perfil de API válido antes de importar".into());
+        }
         match kind {
             0 => {
                 let mut c = import_collection(text)?;
