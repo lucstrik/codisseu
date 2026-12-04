@@ -3,6 +3,10 @@
 Abra um projeto e clique no ícone APIs do rail esquerdo. Collections,
 Environments, Specs, Mocks e History pertencem a esse projeto. Os dados ficam
 no perfil do Codisseu, fora do código; fechar a ferramenta não apaga coleções.
+Ao reabrir a pasta, você encontra as coleções e o ambiente selecionado. O
+arquivo `.code-workspace` com o nome da pasta e raiz `.` pode usar esse mesmo
+cadastro, como no Database. Outros projetos e workspaces mantêm seus próprios
+dados. Um workspace com cadastro independente existente o conserva.
 
 Use + para criar Collection, Environment ou Request. O menu de contexto da árvore
 permite criar pastas/subpastas, duplicar, renomear e excluir. Clique em uma request
@@ -27,6 +31,9 @@ credenciais. Esse clipboard é uma ação explícita. A importação não execut
 Use Importar para colar ou ler uma collection Postman v2.1, environment, cURL ou
 spec OpenAPI3 JSON/YAML. Exportar gera JSON ou grava pelo diálogo. Exportação
 normal de coleções/ambientes omite os valores marcados como secretos.
+Para usar os dois exports do Postman, importe o JSON da coleção como
+**Collection** e o segundo arquivo como **Environment**. Abra o ambiente e
+clique em **Usar environment** para selecioná-lo nas requisições da coleção.
 
 ## Login e token automático
 
@@ -62,6 +69,17 @@ environment/collectionVariables get/set/unset, variables.get/replaceIn,
 pm.test e asserções simples de pm.expect. Não carrega módulos npm nem oferece
 pm.sendRequest ou toda a API Sandbox/Chai do Postman.
 
+### Pre-request com JWT HS256
+
+O pre-request pode usar `await`, `TextEncoder`, `btoa` e
+`crypto.subtle.importKey`/`sign` para assinatura HMAC-SHA-256. Para cada nome
+consultado por `await pm.vault.get("nome")`, adicione ao ambiente selecionado
+uma variável habilitada com o mesmo nome e marque **Secret**. Informe os
+valores nesta sessão. O script só lê as entradas secretas do ambiente ativo,
+e a exportação Postman de coleção/ambiente não traz as chaves do Vault
+original. Ao reabrir, preencha as entradas secretas antes de executar o script
+novamente. [Referência oficial do Vault do Postman](https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/pm-vault/)
+
 ## Specs, mocks e coleções
 
 Specs importa OpenAPI3 JSON/YAML e gera uma coleção de operações. Parâmetros,
@@ -84,7 +102,7 @@ asserção fica identificada no resultado.
 O contrato e os testes são descritos em api-client-contract.md e docs/status.md.
 Este módulo atende aos fluxos REST de backend do pedido, sem certificar toda a
 plataforma Postman. OAuth2 interativo, WebSocket/gRPC/MQTT, colaboração/cloud,
-monitores, Vault, datasets/Flows, SDK completo de scripts, geração abrangente
+monitores, integração com o Vault do Postman, datasets/Flows, SDK completo de scripts, geração abrangente
 de clientes e testes universais OpenAPI continuam fora da cobertura declarada.
 
 ## Pastas e organização de microserviços

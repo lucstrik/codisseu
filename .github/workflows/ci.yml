@@ -101,6 +101,16 @@ jobs:
           cargo test --release --locked -p codisseu-core --test drawings --jobs 2
           cargo test --release --locked -p codisseu-core --lib drawings::tests --jobs 2
           cargo test --release --locked -p codisseu-ui --lib drawing --jobs 2
+      - name: Disponibilizar Node.js 24 para os testes HTTP
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Testar o cliente HTTP e o escopo das coleções
+        run: |
+          cargo test --release --locked -p codisseu-api --jobs 2
+          cargo test --release --locked -p codisseu-core --test api_workspace --jobs 2
+          cargo test --release --locked -p codisseu-ui --lib api_client --jobs 2
       - name: Testar temas globais e persistência
         run: |
           cargo test --release --locked -p codisseu-core -p codisseu-ui --test theme_preferences --test global_themes --jobs 2 -- --test-threads=2
@@ -138,8 +148,8 @@ jobs:
         run: |
           cargo fetch --locked
           python3 tools/release_notices.py --output artifacts/ci-notices
-          python3 tools/build_deb.py --core-binary target/release/codisseu --notices artifacts/ci-notices --output dist --version 0.1.0~alpha.9 --maintainer 'Lucas Torres <18267941+lucstrik@users.noreply.github.com>'
-          python3 tools/verify_deb.py --package dist/codisseu_0.1.0-alpha.9_amd64.deb --output artifacts/ci-deb-check
+          python3 tools/build_deb.py --core-binary target/release/codisseu --notices artifacts/ci-notices --output dist --version 0.1.0~alpha.10 --maintainer 'Lucas Torres <18267941+lucstrik@users.noreply.github.com>'
+          python3 tools/verify_deb.py --package dist/codisseu_0.1.0-alpha.10_amd64.deb --output artifacts/ci-deb-check
       - name: Guardar instalador e checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

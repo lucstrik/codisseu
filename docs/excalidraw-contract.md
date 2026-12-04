@@ -78,3 +78,35 @@ e largura reduzida antes de substituir o pacote publicado.
 
 Resultados, limitações e limpeza constam de `docs/status.md` e do relatório da
 entrega. Compilação isolada não comprova os cenários acima.
+
+## Painel Desenhos por pasta e workspace — 04/12/2026
+
+A captura do usuário mostra o painel vazio do Codisseu com um formulário de
+caminho e a criação desabilitada. O build e a escala da captura são desconhecidos.
+O novo painel segue o cabeçalho, os botões de ícone e os estados do próprio
+Codisseu, tomando o escopo do Database Explorer como referência funcional.
+
+- O cabeçalho oferece **Novo desenho** (`+`) e ações adicionais. O estado vazio
+  também oferece **Novo desenho**. Um clique cria e abre um arquivo vazio em
+  `drawings/` na primeira raiz disponível. O nome inicial é `Sem título` e
+  conflitos recebem uma numeração, preservando arquivos existentes.
+- **Novo desenho com nome…** aceita o nome ou caminho relativo e permite
+  escolher uma das raízes em workspaces com mais de uma pasta. **Atualizar
+  desenhos** refaz a descoberta de arquivos presentes no disco.
+- O painel lista os arquivos Excalidraw das raízes da pasta ou workspace
+  aberto, inclusive os que ainda não foram abertos no Codisseu. A descoberta
+  usa um worker cancelável e é atualizada ao revelar o painel. Somente os
+  arquivos registrados seguem a restauração anterior de abas. A busca ignora
+  links simbólicos e diretórios usuais de dependências, build e controle de
+  versão. A busca automática tem limites de 100 mil entradas, 2.048 desenhos
+  e 64 níveis por varredura. O painel sinaliza uma busca parcial e mantém os
+  desenhos registrados válidos nas raízes abertas.
+- A lista usa rolagem, ícone de arquivo, seleção da aba atual e nome do arquivo
+  com caminho relativo quando necessário. Mouse e teclado abrem a mesma aba do
+  editor. Tooltip e nome acessível expõem o caminho útil às diferentes larguras.
+
+Aceitação em pasta vazia e fixture com desenhos existentes, a 100% e 125%.
+Abrir Desenhos, criar com um clique, verificar caminho e JSON, selecionar um
+arquivo preexistente, trocar de pasta/workspace e confirmar o isolamento e a
+restauração. Validar também nome repetido, múltiplas raízes e atualização após
+uma inclusão externa.

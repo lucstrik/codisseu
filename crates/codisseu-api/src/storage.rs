@@ -29,22 +29,50 @@ impl ApiStorage {
         Self { root }
     }
     pub fn path_for(&self, project: &Path) -> Result<PathBuf, String> {
-        let canonical =
-            fs::canonicalize(project).map_err(|_| "Project directory is unavailable")?;
+        let canonical = canonical_project(project)?;
+        Ok(self.scope_path(&canonical))
+    }
+    fn scope_path(&self, canonical: &Path) -> PathBuf {
         let key = format!(
             "{:x}",
             Sha256::digest(canonical.as_os_str().as_encoded_bytes())
         );
-        Ok(self.root.join(format!("{key}.json")))
+        self.root.join(format!("{key}.json"))
+    }
+    /// Prefer the opened project's existing profile. A validated conventional
+    /// workspace and its folder use the folder when neither has a profile.
+    pub(crate) fn scope(
+        &self,
+        project: PathBuf,
+        companion: Option<PathBuf>,
+    ) -> Result<PathBuf, String> {
+        let canonical = canonical_project(&project)?;
+        let Some(companion) = companion else {
+            return Ok(canonical);
+        };
+        if canonical != project || canonical_project(&companion)? != companion {
+            return Err("API project identity changed; reopen the project".into());
+        }
+        if profile_present(&self.scope_path(&project))? {
+            return Ok(project);
+        }
+        if companion.is_dir() || profile_present(&self.scope_path(&companion))? {
+            return Ok(companion);
+        }
+        Ok(project)
     }
     pub fn load(&self, project: &Path) -> Result<ApiWorkspace, String> {
-        self.load_versioned(project).map(|(workspace, _)| workspace)
+        self.load_versioned(&canonical_project(project)?)
+            .map(|(workspace, _)| workspace)
     }
     pub(crate) fn load_versioned(
         &self,
         project: &Path,
     ) -> Result<(ApiWorkspace, ProfileVersion), String> {
-        let path = self.path_for(project)?;
+        if canonical_project(project)? != project {
+            return Err("API project identity changed; reopen the project".into());
+        }
+        let path = self.scope_path(project);
         let Some(bytes) = read_profile(&path)? else {
             return Ok((ApiWorkspace::default(), ProfileVersion(None)));
         };
@@ -54,15 +82,16 @@ impl ApiStorage {
         if saved.schema_version != 1 || saved.workspace.schema_version != 1 {
             return Err("Unsupported API profile version".into());
         }
-        if fs::canonicalize(project).ok().as_ref() != Some(&saved.project) {
+        if project != saved.project {
             return Err("API profile belongs to another project".into());
         }
         Ok((saved.workspace, version))
     }
     pub fn save(&self, project: &Path, workspace: &ApiWorkspace) -> Result<(), String> {
-        let path = self.path_for(project)?;
+        let project = canonical_project(project)?;
+        let path = self.scope_path(&project);
         let expected = profile_version(&path)?;
-        self.save_versioned(project, workspace, &expected)
+        self.save_versioned(&project, workspace, &expected)
             .map(|_| ())
     }
     pub(crate) fn save_versioned(
@@ -71,7 +100,10 @@ impl ApiStorage {
         workspace: &ApiWorkspace,
         expected: &ProfileVersion,
     ) -> Result<ProfileVersion, String> {
-        let path = self.path_for(project)?;
+        if canonical_project(project)? != project {
+            return Err("API project identity changed; reopen the project".into());
+        }
+        let path = self.scope_path(project);
         fs::create_dir_all(&self.root).map_err(|_| "Could not create API profile directory")?;
         if fs::symlink_metadata(&self.root)
             .map_err(|_| "Could not inspect API profile directory")?
@@ -131,7 +163,7 @@ impl ApiStorage {
         }
         let saved = SavedWorkspace {
             schema_version: 1,
-            project: fs::canonicalize(project).map_err(|_| "Project directory is unavailable")?,
+            project: project.to_path_buf(),
             workspace: persistent_snapshot(workspace),
         };
         let data =
@@ -163,6 +195,18 @@ impl ApiStorage {
                 .map_err(|_| "API profile replaced, but directory sync failed")?;
         }
         Ok(ProfileVersion(Some(Sha256::digest(&data).into())))
+    }
+}
+
+fn canonical_project(project: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(project).map_err(|_| "API project path is unavailable".into())
+}
+
+fn profile_present(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true), // Invalid profiles retain their scope and are reported on load.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("Could not inspect API profile".into()),
     }
 }
 

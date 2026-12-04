@@ -31,7 +31,7 @@ pub(super) struct ApiUi {
     rename: Option<(ApiTab, String)>,
     transfer: Option<Transfer>,
     dirty_at: Option<std::time::Instant>,
-    project: Option<PathBuf>,
+    scope_revision: u64,
     notice: Option<String>,
     file_rx: Option<mpsc::Receiver<Result<String, String>>>,
     scripts_enabled: bool,
@@ -82,10 +82,10 @@ impl CodisseuApp {
         if self.exit_when_saved {
             return;
         }
-        // The service identity can be a .code-workspace file. Its carrier
-        // directory alone does not identify the collection or its UI state.
-        if self.api_ui.project != self.service.api.project {
-            self.api_ui.project = self.service.api.project.clone();
+        // A workspace file can change its scope even when its own path stays the same.
+        let scope_revision = self.service.api.scope_revision();
+        if self.api_ui.scope_revision != scope_revision {
+            self.api_ui.scope_revision = scope_revision;
             self.api_ui.tabs.clear();
             self.api_ui.active = None;
             self.api_ui.dirty_at = None;
@@ -331,9 +331,7 @@ impl CodisseuApp {
     pub(super) fn api_panel(&mut self, ui: &mut egui::Ui) {
         self.tokens.form_style(ui);
         let loading = self.service.api.loading;
-        if loading {
-            ui.disable();
-        }
+        let writable = self.service.api.can_save();
         header(ui, self.tokens.tool_header_height, |ui| {
             ui.add_space(12.);
             ui.strong("API Client");
@@ -342,23 +340,23 @@ impl CodisseuApp {
                 if icon_button(ui, Icon::Remove, "Ocultar API Client", false, 26.).clicked() {
                     self.api_ui.open = false;
                 }
-                if icon_button(
-                    ui,
-                    Icon::Import,
-                    "Importar collection, environment ou cURL",
-                    false,
-                    26.,
-                )
-                .clicked()
+                if ui
+                    .add_enabled_ui(writable, |ui| {
+                        icon_button(
+                            ui,
+                            Icon::Import,
+                            "Importar collection, environment ou cURL",
+                            false,
+                            26.,
+                        )
+                    })
+                    .inner
+                    .clicked()
                 {
                     self.api_transfer(false, String::new());
                 }
-                let add = components::database_icon_button(
-                    ui,
-                    Icon::Add,
-                    "Adicionar API",
-                    !loading && self.service.workspace.is_some(),
-                );
+                let add =
+                    components::database_icon_button(ui, Icon::Add, "Adicionar API", writable);
                 egui::Popup::menu(&add)
                     .frame(egui::Frame::popup(ui.style()).fill(color(self.tokens.bar)))
                     .show(|ui| {
@@ -404,9 +402,13 @@ impl CodisseuApp {
                 }
                 if loading {
                     ui.weak("Carregando perfil API…");
+                    return;
                 }
                 if self.service.workspace.is_none() {
                     ui.weak("Abra um projeto para organizar suas collections.");
+                    return;
+                }
+                if !writable {
                     return;
                 }
                 let filter_width = ui.available_width();
@@ -1854,7 +1856,10 @@ mod upload_tests {
 #[cfg(test)]
 mod scope_tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     fn settle(h: &mut Harness<'_, CodisseuApp>) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -1868,6 +1873,114 @@ mod scope_tests {
         }
         h.run();
         assert!(h.state().service.last_error.is_none());
+    }
+
+    #[test]
+    fn invalid_api_profile_blocks_import_and_creation_without_hiding_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let session = dir.path().join("profile/session.json");
+        let storage = ApiStorage::new(session.with_extension("api"));
+        let profile = storage.path_for(&project).unwrap();
+        std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        std::fs::write(&profile, "invalid profile").unwrap();
+        let mut app = CodisseuApp::new(AppService::new(session));
+        app.service
+            .dispatch(Command::OpenWorkspace(project))
+            .unwrap();
+        app.show_database = false;
+        let mut h = Harness::builder()
+            .with_size([1080., 700.])
+            .build_ui_state(|ui, app: &mut CodisseuApp| app.show(ui), app);
+        settle(&mut h);
+        h.get_by_label("APIs · Coleções e ambientes").click();
+        h.run();
+        for label in ["Adicionar API", "Importar collection, environment ou cURL"] {
+            assert!(h.get_by_label(label).accesskit_node().is_disabled());
+        }
+        assert!(
+            h.query_by_label("Invalid API profile (original preserved)")
+                .is_some()
+        );
+        assert!(
+            h.state_mut()
+                .api_import_text(2, "curl http://127.0.0.1:1")
+                .is_err()
+        );
+        assert!(h.state().service.api.workspace.collections.is_empty());
+        assert_eq!(std::fs::read_to_string(profile).unwrap(), "invalid profile");
+    }
+
+    #[test]
+    fn environment_file_preview_keeps_import_button_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let file = dir.path().join("large.postman_environment.json");
+        let variables: Vec<_> = (0..465)
+            .map(|index| {
+                serde_json::json!({
+                    "key": format!("test_var_{index}"),
+                    "value": "test value ".repeat(15),
+                    "enabled": index % 2 == 0,
+                })
+            })
+            .collect();
+        let environment = serde_json::json!({"name":"Large local fixture", "values": variables});
+        let source = serde_json::to_string_pretty(&environment).unwrap();
+        std::fs::write(&file, &source).unwrap();
+        let mut app = CodisseuApp::new(AppService::new(dir.path().join("profile/session.json")));
+        app.show_database = false;
+        app.service
+            .dispatch(Command::OpenWorkspace(project))
+            .unwrap();
+        let mut h = Harness::builder()
+            .with_size([1080., 700.])
+            .build_ui_state(|ui, app: &mut CodisseuApp| app.show(ui), app);
+        settle(&mut h);
+        h.get_by_label("APIs · Coleções e ambientes").click();
+        h.run();
+        h.get_by_label("Importar collection, environment ou cURL")
+            .click();
+        h.run();
+        h.get_by_label("Environment").click();
+        h.run();
+        h.get_by_label("Caminho do arquivo").click();
+        h.run();
+        h.get_by_label("Caminho do arquivo")
+            .type_text(file.to_str().unwrap());
+        h.run();
+        h.get_by_label("Ler arquivo").click();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while h
+            .state()
+            .api_ui
+            .transfer
+            .as_ref()
+            .is_none_or(|transfer| transfer.text.is_empty())
+        {
+            h.step();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "import file did not load"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h.run();
+        assert_eq!(h.state().api_ui.transfer.as_ref().unwrap().text, source);
+        h.get_by_label("Importar").click();
+        h.run();
+        assert!(
+            h.state().api_ui.transfer.is_none(),
+            "{:?}",
+            h.state().api_ui.notice
+        );
+        let imported = &h.state().service.api.workspace.environments[0];
+        assert_eq!(imported.name, "Large local fixture");
+        assert_eq!(imported.variables.len(), variables.len());
+        assert!(imported.variables[0].enabled);
+        assert!(!imported.variables[1].enabled);
     }
 
     #[test]
@@ -1933,7 +2046,7 @@ mod scope_tests {
             .unwrap();
         settle(&mut h);
         assert_eq!(h.state().service.workspace.as_ref(), Some(&carrier));
-        assert_eq!(h.state().api_ui.project.as_ref(), Some(&projects[1]));
+        assert_eq!(h.state().service.api.project.as_ref(), Some(&projects[1]));
         assert!(h.state().api_ui.tabs.is_empty());
         assert!(h.state().api_ui.active.is_none());
         assert!(h.state().api_ui.transfer.is_none());

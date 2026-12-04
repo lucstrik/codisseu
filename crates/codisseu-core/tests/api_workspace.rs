@@ -1,7 +1,12 @@
 //! Project lifecycle integration uses the same commands as menus/CLI, real files.
-use codisseu_core::{AppService, Command};
+use codisseu_core::{
+    AppService, Command,
+    api::{ApiStorage, ApiWorkspace, KeyValue, Variables},
+};
 use std::{
-    fs, thread,
+    fs,
+    path::Path,
+    thread,
     time::{Duration, Instant},
 };
 fn settle(service: &mut AppService) {
@@ -13,6 +18,197 @@ fn settle(service: &mut AppService) {
     }
     service.poll();
     assert!(service.last_error.is_none(), "{:?}", service.last_error);
+}
+
+fn write_workspace(path: &Path, roots: &[&Path]) {
+    let folders: Vec<_> = roots
+        .iter()
+        .map(|root| serde_json::json!({"path": root}))
+        .collect();
+    fs::write(path, serde_json::json!({"folders": folders}).to_string()).unwrap();
+}
+
+fn open(service: &mut AppService, path: &Path) {
+    service
+        .dispatch(Command::OpenWorkspace(path.into()))
+        .unwrap();
+    settle(service);
+}
+
+#[test]
+fn matching_folder_and_workspace_restore_api_definitions_and_selected_environment() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("project");
+    fs::create_dir(&folder).unwrap();
+    let workspace = folder.join("project.code-workspace");
+    write_workspace(&workspace, &[&folder]);
+    let profile = directory.path().join("profile/session.json");
+    let mut service = AppService::new(profile.clone());
+
+    open(&mut service, &workspace);
+    let collection = service.api.new_collection("Project endpoints");
+    let request = service.api.new_request(&collection, "Read status").unwrap();
+    service
+        .api
+        .workspace
+        .find_request_mut(&request)
+        .unwrap()
+        .url = "{{base_url}}/status".into();
+    let environment = service.api.new_environment("Local");
+    service.api.workspace.active_environment = Some(environment.clone());
+    service.api.workspace.environments[0]
+        .variables
+        .push(KeyValue {
+            key: "base_url".into(),
+            value: "http://127.0.0.1:1".into(),
+            ..Default::default()
+        });
+    service.api.workspace.apply_environment_updates(
+        &environment,
+        &Variables::from([("token".into(), "session-only-token".into())]),
+    );
+
+    open(&mut service, &folder);
+    assert_eq!(
+        service.api.workspace.find_request(&request).unwrap().url,
+        "{{base_url}}/status"
+    );
+    let selected = service.api.workspace.active_environment().unwrap();
+    assert_eq!(selected.id, environment);
+    assert_eq!(selected.variables[0].value, "http://127.0.0.1:1");
+    assert!(selected.variables[1].secret);
+    assert!(selected.variables[1].value.is_empty());
+    service
+        .api
+        .workspace
+        .find_request_mut(&request)
+        .unwrap()
+        .name = "Updated status".into();
+
+    open(&mut service, &workspace);
+    assert_eq!(
+        service.api.workspace.find_request(&request).unwrap().name,
+        "Updated status"
+    );
+    service.dispatch(Command::PersistSession).unwrap();
+    settle(&mut service);
+    drop(service);
+
+    let mut restored = AppService::new(profile.clone());
+    restored.dispatch(Command::RestoreSession).unwrap();
+    settle(&mut restored);
+    assert_eq!(restored.api.project.as_ref(), Some(&workspace));
+    assert_eq!(
+        restored.api.workspace.active_environment().unwrap().id,
+        environment
+    );
+    assert_eq!(
+        restored.api.workspace.find_request(&request).unwrap().name,
+        "Updated status"
+    );
+    let storage = ApiStorage::new(profile.with_extension("api"));
+    assert!(storage.path_for(&folder).unwrap().is_file());
+    assert!(!storage.path_for(&workspace).unwrap().exists());
+}
+
+#[test]
+fn existing_companion_profiles_remain_owned_and_corrupt_profiles_stay_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("project");
+    fs::create_dir(&folder).unwrap();
+    let workspace = folder.join("project.code-workspace");
+    write_workspace(&workspace, &[&folder]);
+    let profile = directory.path().join("profile/session.json");
+    let storage = ApiStorage::new(profile.with_extension("api"));
+    let mut from_file = ApiWorkspace::default();
+    from_file.new_collection("Previously saved in workspace");
+    storage.save(&workspace, &from_file).unwrap();
+    let mut service = AppService::new(profile.clone());
+
+    open(&mut service, &folder);
+    assert_eq!(
+        service.api.workspace.collections[0].name,
+        "Previously saved in workspace"
+    );
+    service.api.new_collection("Added through folder");
+    service.api.save().unwrap();
+    settle(&mut service);
+    assert_eq!(storage.load(&workspace).unwrap().collections.len(), 2);
+    assert!(!storage.path_for(&folder).unwrap().exists());
+    drop(service);
+
+    let mut from_folder = ApiWorkspace::default();
+    from_folder.new_collection("Previously saved in folder");
+    storage.save(&folder, &from_folder).unwrap();
+    let mut service = AppService::new(profile.clone());
+    open(&mut service, &folder);
+    assert_eq!(
+        service.api.workspace.collections[0].name,
+        "Previously saved in folder"
+    );
+    open(&mut service, &workspace);
+    assert_eq!(service.api.workspace.collections.len(), 2);
+    drop(service);
+
+    let workspace_profile = storage.path_for(&workspace).unwrap();
+    fs::write(&workspace_profile, b"corrupted workspace profile").unwrap();
+    let mut service = AppService::new(profile);
+    open(&mut service, &workspace);
+    assert!(!service.api.can_save());
+    assert!(service.api.workspace.collections.is_empty());
+    assert!(
+        service
+            .api
+            .error
+            .as_ref()
+            .is_some_and(|message| message.contains("Invalid API profile"))
+    );
+    assert!(service.api.save().is_err());
+    assert_eq!(
+        fs::read(&workspace_profile).unwrap(),
+        b"corrupted workspace profile"
+    );
+    storage.save(&workspace, &from_file).unwrap();
+    open(&mut service, &workspace);
+    assert!(service.api.can_save());
+    assert_eq!(
+        service.api.workspace.collections[0].name,
+        "Previously saved in workspace"
+    );
+    open(&mut service, &folder);
+    assert_eq!(
+        service.api.workspace.collections[0].name,
+        "Previously saved in folder"
+    );
+}
+
+#[test]
+fn changing_matching_workspace_to_an_external_root_changes_the_api_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("project");
+    let external = directory.path().join("other");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&external).unwrap();
+    let workspace = folder.join("project.code-workspace");
+    write_workspace(&workspace, &[&folder]);
+    let mut service = AppService::new(directory.path().join("profile/session.json"));
+    open(&mut service, &workspace);
+    service.api.new_collection("Folder scope");
+    let scope_revision = service.api.scope_revision();
+
+    write_workspace(&workspace, &[&folder, &external]);
+    open(&mut service, &workspace);
+    assert!(service.api.scope_revision() != scope_revision);
+    assert_eq!(service.api.project.as_ref(), Some(&workspace));
+    assert!(service.api.workspace.collections.is_empty());
+    service.api.new_collection("Multi-root scope");
+    open(&mut service, &folder);
+    assert_eq!(service.api.workspace.collections[0].name, "Folder scope");
+    open(&mut service, &workspace);
+    assert_eq!(
+        service.api.workspace.collections[0].name,
+        "Multi-root scope"
+    );
 }
 #[test]
 fn project_open_switch_close_and_restore_keep_api_data_scoped() {

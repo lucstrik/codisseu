@@ -45,6 +45,9 @@ fn scripts(value: &Value) -> (String, String) {
     let mut post = vec![];
     if let Some(events) = value.as_array() {
         for event in events {
+            if event["disabled"] == true {
+                continue;
+            }
             let script = match &event["script"]["exec"] {
                 Value::Array(lines) => lines.iter().map(text).collect::<Vec<_>>().join("\n"),
                 value => text(value),

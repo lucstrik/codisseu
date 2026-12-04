@@ -1,9 +1,15 @@
 # Desenhos no Codisseu
 
-Abra um projeto e clique em **Desenhos · Excalidraw** na barra esquerda.
-Informe um nome, como `arquitetura`, e clique em **Criar desenho**. O arquivo
-será criado em `drawings/arquitetura.excalidraw`. Para escolher outra pasta,
-informe um caminho relativo, como `docs/fluxo.excalidraw`.
+Abra uma pasta ou workspace e clique em **Desenhos · Excalidraw** na barra
+esquerda. **+ Novo desenho** cria e abre `drawings/Sem título.excalidraw` na
+primeira pasta disponível do projeto. Se o nome já estiver em uso, o próximo
+desenho recebe um número.
+
+O painel atualiza os desenhos das pastas abertas ao ser revelado. Clique em
+uma linha para abrir o desenho no editor. No menu **⋯**, **Novo desenho com nome…** aceita um nome
+como `arquitetura` ou um caminho como `docs/fluxo.excalidraw`. Em um workspace
+com várias pastas, você pode escolher o destino. Use **Atualizar desenhos**
+nesse mesmo menu para incluir arquivos que chegaram ao disco durante a sessão.
 
 Arquivos `.excalidraw` e `.excalidraw.json` também abrem pela árvore ou pelo
 comando Abrir arquivo. O desenho ocupa uma aba normal, junto do código e das
@@ -33,13 +39,11 @@ A aparência **Sistema** acompanha o Codisseu, escuro por padrão. No menu,
 objetos e do arquivo; SVG usa essas cores originais. A grade fica desligada
 por padrão e pode ser ativada no mesmo menu.
 
-O catálogo pertence ao projeto aberto. Ao voltar à pasta ou ao workspace, seus
-desenhos registrados existentes são reabertos automaticamente, inclusive os
-que tiveram a aba fechada antes. Outro projeto tem outro catálogo; dois arquivos
-`.code-workspace` na mesma pasta também têm identidades distintas. Arquivos
-ausentes são preservados no catálogo, sem serem recriados automaticamente.
-O limite comum de 32 documentos abertos permanece; desenhos restantes podem
-ser abertos pelo painel depois de fechar outras abas.
+O painel mostra os arquivos presentes nas raízes declaradas e restaura as abas
+dos desenhos registrados para a identidade da pasta ou do `.code-workspace`.
+Workspaces que compartilham raízes veem os mesmos arquivos dessas pastas e
+guardam seu histórico de abas por identidade. O limite comum é de 32 documentos
+abertos. Outros desenhos da lista podem ser abertos após fechar algumas abas.
 
 Este editor é próprio, em Rust/egui, compatível com o formato JSON Excalidraw v2.
 Não executa a extensão do VS Code nem o componente React original. Imagens,

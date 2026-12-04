@@ -88,8 +88,10 @@ as ferramentas que já instalou. Use a versão adequada, inclusive quando o proj
 roda em um venv ou container. Salve os arquivos para executar a versão do disco.
 
 O `.deb` core não descobre os motores privados a partir do PHP ou Node do sistema.
-Os fluxos de debug, scripts JavaScript do cliente HTTP, formatação PHP e ferramentas
-Python privadas precisam do pacote de motores correspondente, ainda não publicado.
+Os scripts JavaScript do cliente HTTP podem usar Node.js 22.13+ instalado e
+disponível no `PATH` com que o Codisseu foi iniciado. Os fluxos de debug,
+formatação PHP e ferramentas Python privadas precisam do pacote de motores
+correspondente, ainda não publicado.
 Os guias abaixo descrevem a implementação e a preparação de desenvolvimento;
 não significam que esses motores já acompanham a alpha pública.
 

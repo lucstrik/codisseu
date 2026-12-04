@@ -200,11 +200,13 @@ pub fn resolve_request(
                 ))
             ),
         )),
+        // An empty Postman helper adds no credential. The script may have
+        // supplied the Authorization header independently.
         Auth::ApiKey {
             key,
             value,
             in_query,
-        } => {
+        } if !key.is_empty() || !value.is_empty() => {
             let key = interpolate(key, variables)?;
             let value = interpolate(value, variables)?;
             if *in_query {

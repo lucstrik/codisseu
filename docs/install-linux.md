@@ -7,12 +7,12 @@ O ambiente validado nesta entrega fica registrado no relatório da release.
 ## Baixar e instalar
 
 1. Abra as [releases](https://github.com/lucstrik/codisseu/releases).
-2. Baixe `codisseu_0.1.0-alpha.9_amd64.deb` e o arquivo `.deb.sha256` ao lado.
+2. Baixe `codisseu_0.1.0-alpha.10_amd64.deb` e o arquivo `.deb.sha256` ao lado.
 3. Na pasta do download, confira e instale:
 
 ```sh
-sha256sum -c codisseu_0.1.0-alpha.9_amd64.deb.sha256
-sudo apt install ./codisseu_0.1.0-alpha.9_amd64.deb
+sha256sum -c codisseu_0.1.0-alpha.10_amd64.deb.sha256
+sudo apt install ./codisseu_0.1.0-alpha.10_amd64.deb
 ```
 
 Abra pelo menu de aplicativos ou pelo terminal:
@@ -53,6 +53,7 @@ utilizável. Uma configuração explícita do projeto tem prioridade.
 | Inteligência PHP | PHP compatível e Phpactor, configurados em Providers |
 | Inteligência JavaScript/TypeScript | Node e typescript-language-server/TypeScript |
 | Executar uma aplicação PHP/Node | A versão e extensões exigidas pelo seu projeto |
+| Executar scripts no cliente HTTP | Node.js 22.13 ou superior disponível no PATH |
 | Rust e Python | Toolchain/interpretador e ferramentas escolhidos pelo projeto |
 | Git e Docker | Os programas correspondentes instalados no sistema |
 | IA | Um provedor e autenticação próprios, conforme o [guia](ai-chat-usage.md) |

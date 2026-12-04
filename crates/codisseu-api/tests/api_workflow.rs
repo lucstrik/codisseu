@@ -182,6 +182,15 @@ fn javascript_scopes_unset_tests_timeout_and_no_host_runtime() {
     let start = Instant::now();
     assert!(run_script("while (true) {}", &Variables::new(), None).is_err());
     assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(
+        run_script(
+            "await Promise.resolve(); while (true) {}",
+            &Variables::new(),
+            None
+        )
+        .is_err()
+    );
+    assert!(run_script("await new Promise(() => {});", &Variables::new(), None).is_err());
     assert!(run_script("eval('2+2')", &Variables::new(), None).is_err());
     assert!(run_script("new Function('return process')()", &Variables::new(), None).is_err());
 }
@@ -209,6 +218,82 @@ fn malformed_or_large_script_is_rejected_and_allocator_limit_is_child_only() {
         "yes"
     );
 }
+
+#[test]
+fn async_postman_pre_request_signs_with_selected_secret_and_skips_without_it() {
+    let (url, received, server) = fixture_server(1);
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut service = ApiService::new(directory.path().join("profile"));
+    service.set_project(project).unwrap();
+    poll_until(&mut service, |s| !s.loading);
+    let collection = import_collection(
+        &serde_json::json!({
+            "info": {"name": "JWT signing"},
+            "event": [{"listen": "prerequest", "script": {
+                "exec": "pm.variables.set('message', await Promise.resolve('header.payload'));"
+            }}],
+            "item": [{
+                "name": "Protected",
+                "request": {"url": format!("{url}/protected"), "auth": {"type": "apikey"}},
+                "event": [
+                    {"listen": "prerequest", "disabled": true, "script": {"exec": "throw Error('disabled script');"}},
+                    {"listen": "prerequest", "script": {"exec": r#"
+                        const secret = await pm.vault.get('synthetic-signing-key');
+                        if (!secret) pm.execution.skipRequest();
+                        const encoder = new TextEncoder();
+                        const key = await crypto.subtle.importKey('raw', encoder.encode(secret),
+                            {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
+                        const message = pm.variables.get('message');
+                        const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
+                        const encoded = btoa(String.fromCharCode(...new Uint8Array(signature)));
+                        pm.request.headers.upsert({key:'Authorization', value: 'Bearer ' + message + '.' + encoded});
+                        console.log('Vault value:', secret);
+                        pm.test('protected ' + secret, () => {
+                            pm.expect(typeof transformCrypto).to.equal('undefined');
+                            pm.expect(typeof globalThis.start).to.equal('undefined');
+                        });
+                    "#}},
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let request = collection.items[0].id().to_owned();
+    service.workspace.collections.push(collection);
+    let environment = service.new_environment("Selected");
+    service.workspace.active_environment = Some(environment);
+    service.workspace.environments[0]
+        .variables
+        .push(KeyValue::new("synthetic-signing-key", "public-placeholder"));
+
+    service.send(&request, true).unwrap();
+    poll_until(&mut service, |s| s.running_request.is_none());
+    assert!(service.responses[&request].script_result.skipped);
+    assert!(received.lock().unwrap().is_empty());
+
+    let row = &mut service.workspace.environments[0].variables[0];
+    row.value = "chavé-🔑".into();
+    row.secret = true;
+    service.send(&request, true).unwrap();
+    poll_until(&mut service, |s| s.running_request.is_none());
+    let result = &service.responses[&request];
+    assert_eq!(result.response.status, 200);
+    assert!(result.script_error.is_none());
+    assert_eq!(result.script_result.logs, ["Vault value: [redacted]"]);
+    assert_eq!(result.script_result.tests[0].name, "protected [redacted]");
+    assert!(result.script_result.tests[0].passed);
+    server.join().unwrap();
+    assert!(received.lock().unwrap()[0].lines().any(|line| {
+        line.split_once(": ").is_some_and(|(key, value)| {
+            key.eq_ignore_ascii_case("authorization")
+                && value == "Bearer header.payload.57zyyBtCGS8uEEwBH78RT2CSuDWu1Sb6X+xa3P5hRR4="
+        })
+    }));
+}
+
 #[test]
 fn serial_collection_runner_extracts_token_and_sends_followup_with_inherited_auth() {
     let (url, received, server) = fixture_server(2);
