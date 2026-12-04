@@ -2,6 +2,7 @@
 use super::*;
 use codisseu_core::{DocumentId, ViewId, drawings::is_drawing};
 use codisseu_draw::Scene;
+use egui::AtomExt;
 
 #[derive(Default)]
 pub(super) struct DrawingsUi {
@@ -239,7 +240,15 @@ impl CodisseuApp {
                     .show_rows(ui, self.tokens.control_height, paths.len(), |ui, rows| {
                         for path in &paths[rows] {
                             let label = self.drawing_path_label(path);
-                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            let filename = path.file_name().unwrap_or_default();
+                            let name = if path.extension().is_some_and(|extension| {
+                                extension.eq_ignore_ascii_case("excalidraw")
+                            }) {
+                                path.file_stem().unwrap_or(filename)
+                            } else {
+                                filename
+                            }
+                            .to_string_lossy();
                             let folder = std::path::Path::new(&label)
                                 .parent()
                                 .filter(|parent| *parent != std::path::Path::new("drawings"))
@@ -250,6 +259,7 @@ impl CodisseuApp {
                             let selected = active.is_some_and(|doc| doc.path == *path);
                             let clicked = ui
                                 .push_id(path, |ui| {
+                                    let width = ui.available_width();
                                     let icon =
                                         egui::Atom::paint(egui::Vec2::splat(16.), |ui, args| {
                                             components::paint_icon(
@@ -260,13 +270,16 @@ impl CodisseuApp {
                                             );
                                         });
                                     let response = ui.add_sized(
-                                        [ui.available_width(), self.tokens.control_height],
+                                        [width, self.tokens.control_height],
                                         egui::Button::selectable(
                                             selected,
                                             (
                                                 icon,
                                                 name.as_ref(),
-                                                RichText::new(folder.as_ref()).weak().small(),
+                                                RichText::new(folder.as_ref())
+                                                    .weak()
+                                                    .small()
+                                                    .atom_max_width(width / 4.),
                                                 egui::Atom::grow(),
                                             ),
                                         )

@@ -5765,9 +5765,9 @@
     },
     {
       "path": "crates/codisseu-ui/src/drawings.rs",
-      "sha256": "5e3f02aa08ea05a2169bf868333aa147808fbbf68bb5d76f44b9e8044720dc91",
-      "source_sha256": "5e3f02aa08ea05a2169bf868333aa147808fbbf68bb5d76f44b9e8044720dc91",
-      "bytes": 26151,
+      "sha256": "7f43b14e962fc6648c772b355bf348e240bc80a9e10e56903afd7668e2ea3a4f",
+      "source_sha256": "7f43b14e962fc6648c772b355bf348e240bc80a9e10e56903afd7668e2ea3a4f",
+      "bytes": 26817,
       "mode": "0o644",
       "transformations": []
     },
@@ -7680,9 +7680,9 @@
     },
     {
       "path": "docs/excalidraw-contract.md",
-      "sha256": "84954e945adae3536e8afef17221eb6d029d6f1b174c2d7a3c120683a610f072",
-      "source_sha256": "84954e945adae3536e8afef17221eb6d029d6f1b174c2d7a3c120683a610f072",
-      "bytes": 7329,
+      "sha256": "0a80ade2489cdb9c132a67397812c4ffb20d1f7e6bb01431cc2a96de80d602d6",
+      "source_sha256": "0a80ade2489cdb9c132a67397812c4ffb20d1f7e6bb01431cc2a96de80d602d6",
+      "bytes": 7392,
       "mode": "0o644",
       "transformations": []
     },

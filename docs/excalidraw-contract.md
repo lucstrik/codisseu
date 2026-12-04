@@ -101,9 +101,10 @@ Codisseu, tomando o escopo do Database Explorer como referência funcional.
   versão. A busca automática tem limites de 100 mil entradas, 2.048 desenhos
   e 64 níveis por varredura. O painel sinaliza uma busca parcial e mantém os
   desenhos registrados válidos nas raízes abertas.
-- A lista usa rolagem, ícone de arquivo, seleção da aba atual e nome do arquivo
-  com caminho relativo quando necessário. Mouse e teclado abrem a mesma aba do
-  editor. Tooltip e nome acessível expõem o caminho útil às diferentes larguras.
+- A lista usa rolagem, ícone de arquivo, seleção da aba atual e título curto
+  para arquivos `.excalidraw`. A pasta ocupa uma parte limitada da linha para
+  dar prioridade ao título em painéis estreitos. Mouse e teclado abrem a mesma
+  aba do editor. Tooltip e nome acessível expõem o caminho completo.
 
 Aceitação em pasta vazia e fixture com desenhos existentes, a 100% e 125%.
 Abrir Desenhos, criar com um clique, verificar caminho e JSON, selecionar um
