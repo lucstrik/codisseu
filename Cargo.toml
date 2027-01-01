@@ -22,9 +22,9 @@ egui = { version = "=0.37.0", features = ["monochrome_emoji_fonts"] }
 epaint = { version = "=0.37.0", features = ["color_fonts"] }
 egui_kittest = { version = "=0.37.0", features = ["eframe", "wgpu", "snapshot", "x11"] }
 ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-unicode-segmentation = "=1.13.3"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+unicode-segmentation = "=1.14.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 tempfile = "=3.27.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 codisseu-git = { path = "crates/codisseu-git" }
